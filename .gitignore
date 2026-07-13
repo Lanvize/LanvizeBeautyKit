@@ -1,0 +1,40 @@
+# ─────────────────────────────────────────────────────────────
+# LanvizeBeautyKit — Swift Package Manager Library (.gitignore)
+# ─────────────────────────────────────────────────────────────
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+
+# Xcode / SwiftPM 用户态与派生数据
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+
+# SwiftPM 构建产物与解析出的依赖拷贝
+.build/
+Packages/
+# SPM 会按需生成 .xcodeproj，无需入库
+*.xcodeproj
+
+# SwiftPM 本地配置（个人环境相关，非共享）
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+.swiftpm/xcode/xcuserdata/
+
+# 注意：Package.resolved 有意「追踪」，用于锁定依赖图、保证团队/CI 复现（见架构决策）。
+
+# 凭证 / 密钥（防止误提交）
+.netrc
+*.p12
+*.mobileprovision
+*.cer
+
+# 日志与临时文件
+*.log
+*.tmp
+*.swp
+*~
