@@ -1,39 +1,125 @@
-# ─────────────────────────────────────────────────────────────
-# LanvizeBeautyKit — Swift Package Manager Library (.gitignore)
-# ─────────────────────────────────────────────────────────────
+# ==========================================================================
+# LanvizeBeautyKit — Swift Package Manager iOS SDK
+# 基于 GitHub 官方 Swift/Xcode 模板裁剪，面向纯 SPM 库工程
+# ==========================================================================
 
+# --------------------------------------------------------------------------
 # macOS
+# --------------------------------------------------------------------------
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
 .AppleDouble
 .LSOverride
-Icon?
+Icon
 
-# Xcode / SwiftPM 用户态与派生数据
-xcuserdata/
-DerivedData/
-*.xcuserstate
-*.xcscmblueprint
 
-# SwiftPM 构建产物与解析出的依赖拷贝
+# --------------------------------------------------------------------------
+# Swift Package Manager
+# --------------------------------------------------------------------------
+# 构建产物与本地依赖 checkout（体积大，不入库）
 .build/
+.swiftpm/
 Packages/
-# SPM 会按需生成 .xcodeproj，无需入库
-*.xcodeproj
 
-# SwiftPM 本地配置（个人环境相关，非共享）
-.swiftpm/configuration/registries.json
-.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
-.swiftpm/xcode/xcuserdata/
+# 库工程约定：不提交 Package.resolved（consumer 侧才生效）。
+# 若本仓库同时维护 App / 需要 CI 锁定依赖版本，请删除下面一行改为提交。
+Package.resolved
 
-# 注意：Package.resolved 有意「追踪」，用于锁定依赖图、保证团队/CI 复现（见架构决策）。
+# 历史遗留锁文件（旧版 SPM）
+Package.pins
 
-# 凭证 / 密钥（防止误提交）
-.netrc
-*.p12
+# SwiftPM 生成的可执行 / 中间文件
+*.o
+*.swiftmodule
+*.swiftdoc
+*.swiftsourceinfo
+
+# 二进制分发产物（如将来引入 binary target / 自行打包 xcframework，
+# 应改为发布到 Release 附件而非入库）
+*.xcframework
+*.xcframework.zip
+
+
+# --------------------------------------------------------------------------
+# Xcode（打开 Package.swift 或维护 Demo 工程时产生）
+# --------------------------------------------------------------------------
+## 用户专属数据（个人断点、窗口布局、scheme 管理状态）
+xcuserdata/
+*.xcuserstate
+*.xcuserdatad
+
+## Xcode 工作区/工程中的用户级数据
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+
+## 构建与派生数据
+build/
+DerivedData/
+*.moved-aside
+*.pbxuser
+!default.pbxuser
+*.perspectivev3
+!default.perspectivev3
+
+## 崩溃 / 性能分析产物
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+timeline.xctimeline
+playground.xcworkspace
+
+
+# --------------------------------------------------------------------------
+# 依赖管理器（当前未使用，预留以防将来引入）
+# --------------------------------------------------------------------------
+## CocoaPods
+Pods/
+
+## Carthage
+Carthage/Build/
+Carthage/Checkouts
+
+## Accio
+Dependencies/
+.accio/
+
+
+# --------------------------------------------------------------------------
+# 其他工具 / 环境
+# --------------------------------------------------------------------------
+## fastlane
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/**/*.png
+fastlane/test_output
+
+## 环境变量与密钥（切勿入库）
+.env
+*.env
+.env.local
+secrets.plist
+
+## 代码签名 / 证书凭证（敏感，SDK 出包相关，切勿入库）
 *.mobileprovision
+*.provisionprofile
+*.p12
 *.cer
+*.certSigningRequest
+*.keystore
 
-# 日志与临时文件
+## IDE / 编辑器（协作者可能不用 Cursor）
+.vscode/
+.idea/
+*.iml
+
+## 日志与临时文件
 *.log
 *.tmp
 *.swp
