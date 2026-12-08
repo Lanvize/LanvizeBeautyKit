@@ -1,6 +1,6 @@
 import Foundation
 import Combine
-import gpupixel
+internal import gpupixel
 
 /// 滤镜与贴纸的资源目录（显示层数据源隔离）。
 ///

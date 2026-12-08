@@ -60,11 +60,10 @@ public final class LanvizeBeautyOverlay {
     public static func present(
         in container: UIView,
         context: LanvizeBeautyPanelContext = .call,
-        tab: LanvizeBeautyTab = .beauty,
-        previewBridge: BeautyPreviewBridge? = nil
+        tab: LanvizeBeautyTab = .beauty
     ) -> LanvizeBeautyOverlay {
         LanvizeBeauty.requireReady(source: "LanvizeBeautyOverlay.present")
-        let overlay = LanvizeBeautyOverlay(context: context, previewBridge: previewBridge)
+        let overlay = LanvizeBeautyOverlay(context: context, previewBridge: nil)
         overlay.attach(to: container, tab: tab)
         return overlay
     }

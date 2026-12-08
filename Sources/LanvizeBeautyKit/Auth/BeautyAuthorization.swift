@@ -1,6 +1,6 @@
 import Foundation
 import Combine
-import gpupixel
+internal import gpupixel
 
 // MARK: - App → proto 授权类型映射契约
 //
@@ -122,23 +122,67 @@ final class BeautyAuthorizationService: ObservableObject {
     /// 授权变化计数器：每次整体授权状态变化自增，供上层做 UI 刷新触发器。
     @Published private(set) var revision: Int = 0
 
+    /// 当前授权撤销原因，镜像内核 `FilterEngine.authReason`（宽限到期 / 服务端判否）。
+    @Published private(set) var authReason: AuthReason = .authorized
+
     private var token: String = ""
     private var cache: [String: Bool] = [:]
-    private var cancellable: AnyCancellable?
+    private var cancellables = Set<AnyCancellable>()
 
     private init() {
-        cancellable = FilterEngine.authPublisher
+        FilterEngine.authPublisher
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.invalidate()
                 self.revision &+= 1
             }
+            .store(in: &cancellables)
+
+        // 镜像撤销原因：与 auth 并行，供上层选择提示文案。
+        FilterEngine.authReasonPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] reason in
+                self?.authReason = reason
+            }
+            .store(in: &cancellables)
+
         // 运行时开关：启动参数 `-BeautyAuthDebugLog` 或 UserDefaults 键
         // `beauty_auth_debug_log` 为真时自动开启，便于免改代码抓日志。
         if ProcessInfo.processInfo.arguments.contains("-BeautyAuthDebugLog")
             || UserDefaults.standard.bool(forKey: "beauty_auth_debug_log") {
             setDebugLog(true)
+        }
+    }
+
+    // MARK: - 整体可用性 & 提示文案
+
+    /// 整体美颜是否不可用（`FilterEngine.auth == false`，含宽限到期 / 服务端判否）。
+    var isBeautyGloballyUnavailable: Bool { !FilterEngine.auth }
+
+    /// 当前在线鉴权若处于非健康态，返回 (原因, 文案) 供上层提示；健康态（`authorized`）返回 nil。
+    /// 读取实时 `FilterEngine.authReason` 以避免发布订阅的短暂滞后。
+    /// - `networkGracePending`：宽限进行中，美颜仍可用，给软提示（不含“已暂停”）。
+    /// - `networkGraceExpired` / `serverDenied`：美颜已停用，给对应原因。
+    func currentAuthToast() -> (reason: AuthReason, message: String)? {
+        let reason = FilterEngine.authReason
+        guard let message = Self.toastMessage(for: reason) else { return nil }
+        return (reason, message)
+    }
+
+    /// 授权原因 → 用户提示文案；`authorized` 返回 nil（不提示）。
+    static func toastMessage(for reason: AuthReason) -> String? {
+        switch reason {
+        case .authorized:
+            return nil
+        case .networkGracePending:
+            return "网络异常，美颜鉴权失败，请检查网络"
+        case .networkGraceExpired:
+            return "网络异常，美颜鉴权超时，已暂停美颜效果，请检查网络后重试"
+        case .serverDenied:
+            return "当前账号暂无美颜使用权限"
+        @unknown default:
+            return "美颜暂不可用，请稍后重试"
         }
     }
 
@@ -221,6 +265,14 @@ final class BeautyAuthorizationService: ObservableObject {
 
     /// tab 是否授权（不走缓存）。
     nonisolated static func evaluateTab(_ tab: FilterTab) -> Bool {
+        // 全局闸：整体未授权（宽限到期 / 服务端判否）时该 tab 一律置灰，
+        // 不再下问 C++ 逐项查询，保证 UI 置灰与渲染停止一致。
+        guard FilterEngine.auth else {
+            if debugLogEnabled {
+                print("【AUTH-APP】tab=\(tab.rawValue) => false(global auth off)")
+            }
+            return false
+        }
         let module: BeautyAuthModule
         switch tab {
         case .face:      module = .face
@@ -248,7 +300,31 @@ final class BeautyAuthorizationService: ObservableObject {
         return result
     }
 
+    /// 即使整体未授权也保持可用的项：清除项（无/none/lb_none）与恒可用操作项
+    /// （非虚拟背景增改的 customAction）。用于全局闸放行，保持“清除/恢复原图”语义。
+    nonisolated static func isAlwaysAvailableSource(_ source: LBPanelItemSource) -> Bool {
+        switch source {
+        case .stylePreset(let id), .filter(let id), .sticker(let id), .effect(let id), .virtualBackground(let id):
+            return BeautyAuthMap.isClearItem(id)
+        case .makeup(_, let styleID):
+            return BeautyAuthMap.isClearItem(styleID)
+        case .customAction(let actionID):
+            return !(actionID == "virtual_bg_add" || actionID == "virtual_bg_edit")
+        case .face, .color:
+            return false
+        }
+    }
+
     private nonisolated static func evaluateRaw(_ source: LBPanelItemSource) -> Bool {
+        // 清除项 / 恒可用操作项即使整体未授权也保持可用（清除/恢复原图语义）。
+        if isAlwaysAvailableSource(source) { return true }
+        // 全局闸：整体未授权时功能项一律未授权，使 UI 置灰与渲染停止一致。
+        guard FilterEngine.auth else {
+            if debugLogEnabled {
+                print("【AUTH-APP】item key=\(source.domainKey) => false(global auth off)")
+            }
+            return false
+        }
         switch source {
         case .face(let id):
             guard let t = BeautyAuthMap.face[id] else { return true }
@@ -279,6 +355,13 @@ final class BeautyAuthorizationService: ObservableObject {
 
         case .sticker(let id):
             if BeautyAuthMap.isClearItem(id) { return true }
+            // 本地导入贴纸：无服务端语义 key。按 `localStickerImportRequiresAuth` 决策——
+            // 默认放行（false → true）；开启鉴权（true）时无 key 走原逻辑判为未授权（false）。
+            if LocalStickerRepository.isLocalStickerId(id) {
+                let allowed = !GPUPixelConfig.localStickerImportRequiresAuth
+                if debugLogEnabled { print("【AUTH-APP】sticker local id=\(id) requiresAuth=\(GPUPixelConfig.localStickerImportRequiresAuth) => \(allowed)") }
+                return allowed
+            }
             guard let key = MaterialCatalog.stickerKey(forId: id) else {
                 if debugLogEnabled { print("【AUTH-APP】sticker id=\(id) key=<unresolved> => false(intercept)") }
                 return false

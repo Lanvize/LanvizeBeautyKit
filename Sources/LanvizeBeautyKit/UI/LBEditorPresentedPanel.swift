@@ -14,6 +14,27 @@ private struct TopRoundedShape: Shape {
     }
 }
 
+/// 仅为「本地导入贴纸」项附加长按删除菜单；其余项不加，避免出现空的上下文菜单。
+private struct LocalStickerDeleteMenu: ViewModifier {
+  let item: LBPanelContentItem
+  let onDelete: ((LBPanelItemSource) -> Void)?
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if case .sticker = item.source, LocalStickerRepository.isLocalStickerId(item.id), let onDelete {
+      content.contextMenu {
+        Button(role: .destructive) {
+          onDelete(item.source)
+        } label: {
+          Label("删除", systemImage: "trash")
+        }
+      }
+    } else {
+      content
+    }
+  }
+}
+
 struct LBEditorPresentedPanel: View {
   @ObservedObject var state: LBEditorState
   let onSecondaryTabSelect: (String) -> Void
@@ -25,6 +46,8 @@ struct LBEditorPresentedPanel: View {
   let onHoldBegin: () -> Void
   let onHoldEnd: () -> Void
   let onPrimaryActionTap: () -> Void
+  /// 本地导入贴纸的删除回调（可选）。仅本地贴纸项长按菜单触发；未设置时不提供删除。
+  var onContentItemDelete: ((LBPanelItemSource) -> Void)? = nil
   
   private var panel: LBBottomPanelScreenModel {
     state.currentPanelModel
@@ -479,6 +502,7 @@ struct LBEditorPresentedPanel: View {
           }
           .buttonStyle(.plain)
           .disabled(state.isExporting)
+          .modifier(LocalStickerDeleteMenu(item: item, onDelete: onContentItemDelete))
         }
       }
     }

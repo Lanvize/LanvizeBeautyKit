@@ -1,15 +1,14 @@
 import Foundation
 import UIKit
-import gpupixel
+internal import gpupixel
 
 @MainActor
 final class BeautyCoordinator: ObservableObject {
     
     let beautyController: LBBeautyController
     private let preferenceStore: BeautyPreferenceStore
-    /// 预览层能力桥（去相机耦合）。通话上下文注入 nil（虚拟背景走 AV 侧
-    /// `RoomVirtualBackground`）；美颜预览上下文注入使用包内 `VirtualBackgroundFeature`
-    /// 的实现。原 `LBMediaController` 直接引用已替换为此协议。
+    /// 预览层能力桥（去相机耦合）。通话上下文注入 nil（虚拟背景由 AV 管线自行驱动）；
+    /// 美颜预览上下文注入 `LBMediaController`。原直接引用已替换为此协议。
     private weak var mediaController: BeautyPreviewBridge?
     
     init(
@@ -241,6 +240,9 @@ final class BeautyCoordinator: ObservableObject {
             preferenceStore.clearSelectedSticker()
             resetCategories.insert("贴纸")
         }
+
+        // 引擎已被一键清空：同步失效每 tab 选中记忆，避免切回“复活”不再渲染的选中。
+        state.clearAllSelectionMemory()
 
         return resetCategories
     }
@@ -514,10 +516,10 @@ final class BeautyCoordinator: ObservableObject {
     
     private func applyEffectSelection(_ id: String, state: LBEditorState) {
         guard let item = EffectItem.all.first(where: { $0.id == id }) else { return }
-        // 特效「镜像」(.Flip) needs its `flipFlag` param set to actually mirror; route it
-        // through the dedicated method that owns that requirement. Other effects unchanged.
+        // 特效「镜像」(.Flip) 需按当前显示旋转派生翻转轴才能在屏幕空间恒为水平镜像；把当前 θ
+        // 传给专用方法(它拥有该职责)。其它特效不变。(见 fix-effect-mirror-rotation-axis)
         if item.case == .Flip {
-            beautyController.applyMirrorEffect()
+            beautyController.applyMirrorEffect(for: mediaController?.currentRotation ?? .rotation0)
             return
         }
         beautyController.applyEffect(item.case)

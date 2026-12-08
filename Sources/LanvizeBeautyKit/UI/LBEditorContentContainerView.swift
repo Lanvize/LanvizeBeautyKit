@@ -88,15 +88,8 @@ struct LBEditorContentContainerView: View {
             forName: .lbEditorCaptureRequested,
             object: nil,
             queue: .main
-        ) { [self] note in
-            let resolution: PhotoExportResolution = {
-                if let raw = note.userInfo?["resolution"] as? String,
-                   let parsed = PhotoExportResolution(rawValue: raw) {
-                    return parsed
-                }
-                return .original
-            }()
-            self.capturePhoto(resolution: resolution)
+        ) { [self] _ in
+            self.capturePhoto()
         }
         flipObserver = NotificationCenter.default.addObserver(
             forName: .lbEditorFlipCamera,
@@ -125,9 +118,8 @@ struct LBEditorContentContainerView: View {
         }
     }
 
-    private func capturePhoto(resolution: PhotoExportResolution) {
-//        guard state.sourceType == .camera else { return }
-        mediaController.capturePhoto(resolution: resolution)
+    private func capturePhoto() {
+        mediaController.capturePhoto()
         state.isCaptureInProgress = mediaController.isCapturing
     }
 

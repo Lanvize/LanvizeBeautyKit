@@ -1,6 +1,6 @@
 import Foundation
 import SwiftUI
-import gpupixel
+internal import gpupixel
 import os.log
 
 @MainActor

@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 import TZImagePickerController
@@ -17,8 +18,26 @@ class LBImagePickerDelegate: NSObject, TZImagePickerControllerDelegate {
     var onPhotosSelected: (([UIImage], [Any]) -> Void)?
     var onCancel: (() -> Void)?
     var onVideoSelected: ((UIImage, PHAsset) -> Void)?
-    
+
+    // MARK: - Display Filtering
+
+    /// 是否从相册九宫格中隐藏视频资源。
+    /// 本地 fork 的 TZImagePickerController 已改为 "unfiltered"，`allowPickingVideo = false`
+    /// 不再隐藏视频，只能通过委托 `isAssetCanBeDisplayed:` 做显示级过滤。虚拟背景等仅图片
+    /// 场景置为 true；允许视频的场景（如「重选素材」）保持 false。
+    var hidesVideoAssets: Bool = false
+
     // MARK: - TZImagePickerControllerDelegate
+
+    /// fork 官方的显示过滤钩子：返回 false 的资源不会出现在九宫格中。
+    /// 注意：不实现已废弃的 `isAssetCanSelect:`，避免在 `assetModelWithAsset:` 中相互覆盖。
+    func isAssetCanBeDisplayed(_ asset: PHAsset) -> Bool {
+        if hidesVideoAssets && asset.mediaType == .video {
+            return false
+        }
+        return true
+    }
+    
     
     func imagePickerController(
         _ picker: TZImagePickerController,
@@ -93,6 +112,11 @@ func showSingleImagePicker(
     from viewController: UIViewController,
     allowPickingVideo: Bool = false
 ) {
+    // fork 版 TZ 为 unfiltered，`allowPickingVideo` 不再控制“是否显示视频”；显示级过滤
+    // 走委托 `isAssetCanBeDisplayed:`，此处据 allowPickingVideo 同步开关（present 前设置，
+    // 早于选择器异步取数，确保生效）。
+    delegate.hidesVideoAssets = !allowPickingVideo
+
     let picker = TZImagePickerController(maxImagesCount: 1, columnNumber: 4, delegate: delegate, pushPhotoPickerVc: true)
     
   picker?.allowPickingImage = true

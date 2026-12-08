@@ -1,5 +1,7 @@
 import Foundation
-import gpupixel
+import LanvizeGLBeauty
+import LanvizeVideoCore
+internal import gpupixel
 import os.log
 
 /// 共享美颜模块的公开入口（命名空间）。
@@ -47,6 +49,9 @@ public enum LanvizeBeauty {
     /// - Returns: 鉴权是否成功。
     @discardableResult
     public static func bootstrap(licenseKey: String? = nil, appID: String? = nil) async -> Bool {
+        // 放在鉴权之前：HUD 与鉴权无关，而鉴权失败恰恰是想看它的时候。重复调用无副作用。
+        PerformanceOverlaySettings.restore()
+
         if isReady {
             return FilterEngine.auth
         }
@@ -83,6 +88,10 @@ public enum LanvizeBeauty {
         _isReadySync = false
         readyLock.unlock()
 
+        // Pulls the QuickVO capture-path hook into the process. Static archives
+        // otherwise drop the `.o`; QuickVO finds it later with `dlsym`.
+        QVBeauty.bindQuickVO()
+
         let ok = await FilterEngine.create(key: key, appID: id)
 
         #if DEBUG
@@ -106,6 +115,20 @@ public enum LanvizeBeauty {
             log.error("bootstrap failed: FilterEngine.create returned false")
         }
         return ok
+    }
+
+    /// 释放滤镜链上的 GPU 资源，保留鉴权。用于退出会话这类「短期内不会再处理帧」的时刻。
+    ///
+    /// 存在的理由是替掉宿主里那句 `FilterEngine.engine.filter.clear()`：为了那一句，
+    /// Kit 曾把整个 gpupixel 模块 `@_exported` 出去，于是宿主也顺带拿到了
+    /// `FilterEngine.engine` 的全部可变入口——包括足以让 Kit 自身状态与引擎脱节的那些。
+    /// 一个具名函数换掉一整个模块的可见性，是这笔交换划算的地方。
+    ///
+    /// 不清鉴权：`FilterEngine.create` 走网络，退房重进房要为此再等一次握手，
+    /// 而鉴权并不占 GPU 内存，没有清它的收益。
+    public static func releaseResources() {
+        FilterEngine.engine.filter.clear()
+        LanvizeBeautyHost.forgetAppliedBackground()
     }
 
     /// 重置就绪状态（测试或切换凭证时使用）。不会清除已鉴权的 FilterEngine 单例。
@@ -132,6 +155,53 @@ public enum LanvizeBeauty {
     /// 持久化 License Key 覆盖值（调试/运维），供下次 `bootstrap` 缺省兜底。
     public static func saveLicenseKeyOverride(_ key: String) {
         GPUPixelConfig.saveLicenseKeyOverride(key)
+    }
+
+    /// 逐帧处理是否走纹理链路。关闭即回到改造前的 buffer 链路（CPU 回读 + CoreImage 合成）。
+    ///
+    /// 提供它只为在同一台设备上取到可对比的性能与像素数据。**关闭状态不是可交付的配置**：
+    /// buffer 链路带着改造前的已知缺陷（抠图忙碌时重发上一帧，表现为画面定格），
+    /// 那是它本来的样子。取完数请拨回。
+    ///
+    /// 值持久化在 `UserDefaults`，跨启动保留。写入只改状态、不碰 GPU，可在主线程随手调用；
+    /// 摘绑定与资源重建推迟到下一帧在处理队列上做，因而切换后的第一帧会偏慢。
+    public static var isTexturePipelineEnabled: Bool {
+        get { VideoPipeline.mode == .texture }
+        set { VideoPipeline.setMode(newValue ? .texture : .buffer) }
+    }
+
+    /// 是否在屏上叠加性能指标（帧率、链路耗时、进程 CPU 与内存、零拷贝硬判据计数）。
+    ///
+    /// 配合 `isTexturePipelineEnabled` 使用。两条链路的差别在 720p/30fps 上**看不出来**：
+    /// 帧率被相机钉在 30，而每帧 33ms 的预算只用掉约 12ms，省下的 CPU 转换落进空闲里。
+    /// 会变的是 `cpu` 那一行——所以拨链路开关时该盯的是它，不是 fps。
+    ///
+    /// 值持久化在 `UserDefaults`，跨启动保留。叠加层挂在 window 上，不拦截触摸。
+    public static var isPerformanceOverlayEnabled: Bool {
+        get { PerformanceOverlaySettings.isEnabled }
+        set { PerformanceOverlaySettings.isEnabled = newValue }
+    }
+
+    /// 把 HUD 上的累计计数与窗口样本一起清零。
+    ///
+    /// `fallback` / `readback` / `drop` 三行是**自进程启动**累加的，同一次运行里来回拨
+    /// 链路时，它们混着拨动之前的历史，无法据此判断当前配置。取 A/B 数据前
+    /// 调一次，读到的就只属于这一段。
+    ///
+    /// 窗口指标（`fps` / `chain` / `face`）本来就会在几秒内自行收敛，一并清只是让
+    /// 拨动后的第一眼读数就是干净的。
+    public static func resetDiagnostics() {
+        PipelineDiagnostics.shared.resetCounters()
+        PerformanceSampler.shared.resetSamples()
+    }
+
+    /// 本地导入贴纸是否需要走鉴权。默认 `false`（放行）。
+    ///
+    /// - `false`：本地导入贴纸可直接使用，不受服务端 `key` 鉴权限制。
+    /// - `true`：本地导入贴纸走与服务端贴纸一致的鉴权路径（本地包通常无 `key`，会被判未授权）。
+    public static var localStickerImportRequiresAuth: Bool {
+        get { GPUPixelConfig.localStickerImportRequiresAuth }
+        set { GPUPixelConfig.localStickerImportRequiresAuth = newValue }
     }
 
     /// 运行时开关鉴权调试日志（同时驱动 SDK 内核与 App 侧）。

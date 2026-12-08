@@ -1,4 +1,5 @@
 import Foundation
+internal import gpupixel
 
 // MARK: - Beauty Preference Store
 /// Manages persistence and retrieval of parameterized beauty features.

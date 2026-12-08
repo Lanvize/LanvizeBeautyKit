@@ -1,18 +1,22 @@
 import UIKit
 import AVFoundation
 import CoreVideo
-import gpupixel
+internal import gpupixel
 
 /// 帧回调协议。替代 QuickVO `LocalPreviewViewDelegate`，使编辑器采集链路对 QuickVO/WebRTC 零依赖。
 /// `rotation` 仅为签名对齐（相机基线恒为 `.rotation0`，旋转在预览层几何处理）。
+///
+/// `cameraPosition` 是这一帧的**真实来源摄像头**（前/后置）。它在采集队列上随帧交付，
+/// 让下游可以在「这一帧真正上屏时」再决定镜像，而不是靠帧间隔启发式去猜切换完成——
+/// 从根上消除「镜像先翻、内容后翻」的错位（镜像与内容永远同帧生效）。
 protocol LBCameraSourceDelegate: AnyObject {
-    func getCaputureBuffer(buffer: CVPixelBuffer, rotation: FilterVideoRotation)
+    func getCaputureBuffer(buffer: CVPixelBuffer, rotation: FilterVideoRotation, cameraPosition: AVCaptureDevice.Position)
 }
 
 /// 纯 AVFoundation 相机采集源（编辑器专用）。
 ///
 /// 只负责采集，不渲染——作为隐藏子视图挂在预览容器上，帧经 delegate 交给
-/// `LBMediaController` → `FilterEngine.engine.filterHandle` → `FilterPreviewView`。
+/// `LBMediaController` → 效果链 → `MetalPreviewView`。
 /// 采集配置对齐 QuickVO `RoomCameraCapturer`（NV12 全范围、竖屏朝向、前置不镜像），
 /// 保证预览与既有音视频侧观感一致、且下游格式受支持。
 final class LBCameraSource: UIView {
@@ -48,11 +52,14 @@ final class LBCameraSource: UIView {
     // MARK: - Control
 
     func start() {
+        print("🔴[FLASH] LBCameraSource.start() 调用 t=\(String(format: "%.3f", CACurrentMediaTime()))")
         requestAccessIfNeeded { [weak self] granted in
             guard granted else { return }
             self?.captureQueue.async { [weak self] in
                 guard let self, !self.session.isRunning else { return }
+                let t0 = CACurrentMediaTime()
                 self.session.startRunning()
+                print("🔴[FLASH] session.startRunning() 返回 t=\(String(format: "%.3f", CACurrentMediaTime())) 耗时=\(String(format: "%.0f", (CACurrentMediaTime() - t0) * 1000))ms")
             }
         }
     }
@@ -112,8 +119,9 @@ final class LBCameraSource: UIView {
         // 交 NV12（双平面）会读到 base=NULL/stride=0 → 对角条纹花屏。与照片模式
         // （`createPixelBuffer` 亦用 BGRA）保持同一输入契约。
         videoOutput.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String:
-                kCVPixelFormatType_32BGRA
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+            kCVPixelBufferMetalCompatibilityKey as String: true,
         ]
         videoOutput.setSampleBufferDelegate(self, queue: captureQueue)
         if session.canAddOutput(videoOutput) {
@@ -174,6 +182,9 @@ extension LBCameraSource: AVCaptureVideoDataOutputSampleBufferDelegate {
                        didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        delegate?.getCaputureBuffer(buffer: pixelBuffer, rotation: .rotation0)
+        // `_currentPosition` is mutated only inside `switchCamera()` on this same serial
+        // `captureQueue`, and this delegate fires on that queue too — so reading it here is
+        // race-free and always reflects the sensor that produced THIS buffer.
+        delegate?.getCaputureBuffer(buffer: pixelBuffer, rotation: .rotation0, cameraPosition: _currentPosition)
     }
 }

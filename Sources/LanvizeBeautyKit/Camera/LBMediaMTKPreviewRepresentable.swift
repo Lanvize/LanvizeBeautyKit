@@ -1,8 +1,7 @@
 import SwiftUI
-import gpupixel
 
 /// SwiftUI representable for unified media preview (camera + photo).
-/// Uses the shared FilterPreviewView from FilterMTKViewManager to prevent duplicate creation.
+/// Uses the shared `MetalPreviewView` from FilterMTKViewManager to prevent duplicate creation.
 struct LBMediaMTKPreviewRepresentable: UIViewRepresentable {
   @ObservedObject var controller: LBMediaController
   
@@ -20,14 +19,11 @@ struct LBMediaMTKPreviewRepresentable: UIViewRepresentable {
       container.addSubview(previewView)
       controller.attachToPreview(previewView)
       
-      // 预览渲染画布（AVSampleBufferDisplayLayer）- 使用 FilterMTKViewManager 复用已有实例
       let mtkView = FilterMTKViewManager.shared.getOrReuseView()
       mtkView.fillMode = .aspectFill
       mtkView.isUserInteractionEnabled = false
       container.addSubview(mtkView)
-      print("[RepresentableDebug] Attaching FilterPreviewView to controller")
       controller.attachFilterMTKView(mtkView)
-      print("[RepresentableDebug] FilterPreviewView attached, isPaused: \(mtkView.isPaused)")
 
       previewView.translatesAutoresizingMaskIntoConstraints = false
       mtkView.translatesAutoresizingMaskIntoConstraints = false

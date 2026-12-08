@@ -5,11 +5,11 @@ import os
 import Synchronization
 #endif
 
-protocol Lock {
+public protocol Lock {
     func sync<Result>(_ fnc: () throws -> Result) rethrows -> Result
 }
 
-func createLock() ->  Lock {
+public func createLock() ->  Lock {
     #if canImport(Synchronization)
     if #available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, *) {
         return MutexWrapper()
@@ -39,7 +39,7 @@ private final class MutexWrapper: Lock {
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, visionOS 1.0, *)
 extension OSAllocatedUnfairLock: Lock where State == () {
     @inline(__always)
-    func sync<Result>(_ fnc: () throws -> Result) rethrows -> Result {
+    public func sync<Result>(_ fnc: () throws -> Result) rethrows -> Result {
         try withLockUnchecked(fnc)
     }
 }

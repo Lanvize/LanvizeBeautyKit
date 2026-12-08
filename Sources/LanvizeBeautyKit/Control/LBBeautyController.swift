@@ -1,6 +1,6 @@
 import Foundation
 import UIKit
-import gpupixel
+internal import gpupixel
 import Combine
 
 @MainActor
@@ -91,8 +91,10 @@ final class LBBeautyController: ObservableObject {
     /// 应用滤镜（下载并按本地路径应用；统一走 filter.style，唯一带真实强度入口的抽象）
     func applyStyle(_ styleId: String) async throws {
         let path = try await MaterialCatalog.shared.downloadFilter(id: styleId)
+        Self.stkdiagAfterDownload(kind: "filter", id: styleId, path: path)
         let style = FilterEngine.engine.filter.style
         style.selectedId = styleId
+        Self.stkdiag(phase: "app.apply.set", "kind=filter id=\(styleId) enableWas=\(style.enable)")
         style.value = .path(path: path)
         style.enable = true
         currentFilterPreset = .none
@@ -187,13 +189,21 @@ final class LBBeautyController: ObservableObject {
         isEffectEnabled = effect != .none
     }
 
-    /// Apply the 特效「镜像」(SDK `.Flip`) effect. The `.Flip` case only mirrors the image
-    /// when its `flipFlag` param is set to 1.0 — without it the effect renders nothing. This
-    /// is the single place that owns that requirement (the previously-orphaned
-    /// `toggleFlipCamera` is gone). Independent of 顶栏「翻转」(geometric), so both can stack.
-    func applyMirrorEffect() {
+    /// Apply the 特效「镜像」(SDK `.Flip`) effect for the current display rotation.
+    ///
+    /// The `.Flip` case only mirrors when its axis flags are set. Because the mirror runs in
+    /// content (buffer) space *before* the host's geometric rotation, the axis that reads as
+    /// a horizontal mirror on screen depends on the display rotation θ: X for 0°/180°, Y for
+    /// 90°/270° (see `FilterVideoRotation.mirrorEffectAxisFlags`). Passing the current θ keeps
+    /// the mirror horizontal on screen at every rotation — preview and export alike (WYSIWYG).
+    ///
+    /// Only sets `effect.value`/axis flags; never touches the app-layer geometric `isFlipped`
+    /// (顶栏「翻转」). The two mirrors stay independent layers.
+    func applyMirrorEffect(for rotation: FilterVideoRotation) {
         FilterEngine.engine.filter.effect.value = .Flip
-        FilterEngine.engine.filter.effect.setParam(key: .flipFlag, value: 1.0)
+        let axis = rotation.mirrorEffectAxisFlags
+        FilterEngine.engine.filter.effect.setParam(key: .flipFlag, value: axis.flipX)
+        FilterEngine.engine.filter.effect.setParam(key: .flipYFlag, value: axis.flipY)
         isEffectEnabled = true
     }
     
@@ -235,8 +245,37 @@ final class LBBeautyController: ObservableObject {
     /// 下载并应用贴纸
     func downloadAndApplySticker(_ stickerId: String) async throws {
         let path = try await MaterialCatalog.shared.downloadSticker(id: stickerId)
-        FilterEngine.engine.filter.stiker.value = .path(path: path)
-        FilterEngine.engine.filter.stiker.enable = true
+        Self.stkdiagAfterDownload(kind: "sticker", id: stickerId, path: path)
+        let stiker = FilterEngine.engine.filter.stiker
+        Self.stkdiag(phase: "app.apply.set(A)", "kind=sticker id=\(stickerId) enableWas=\(stiker.enable)")
+//        stiker.value = .path(path: path)
+//        stiker.enable = true
+        // 诊断 A/B：+300ms 后重设同 path。首次不显示、此次显示 ⇒ 首次 apply 就绪竞态。
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            Self.stkdiag(phase: "app.reapply(B,+300ms)", "kind=sticker id=\(stickerId)")
+            FilterEngine.engine.filter.stiker.apply(path: path)
+        }
+    }
+
+    // MARK: - 🔶STKDIAG 统一诊断日志（临时探针，定位"下载完成后首次不自动应用"竞态）
+    //
+    // 统一前缀 `🔶STKDIAG`，全链路（App / gpupixel Swift / ObjC / C++）可用 `grep 🔶STKDIAG` 串起。
+    // A = 首次 apply（下载完成瞬间），B = +300ms 重设。对比 A/B 两次在 C++ 侧的
+    // framebuffer 尺寸 / 人脸关键点 / 几何是否建成，即可判定首次 apply 的就绪竞态。
+    // 定位后整体移除本探针与两处 +300ms 重设。
+    nonisolated static func stkdiag(phase: String, _ msg: String) {
+        print("🔶STKDIAG phase=\(phase) \(msg) thread=\(Thread.isMainThread ? "main" : "bg")")
+    }
+
+    nonisolated static func stkdiagAfterDownload(kind: String, id: String, path: String) {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: path, isDirectory: &isDir)
+        let attrs = try? fm.attributesOfItem(atPath: path)
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? -1
+        stkdiag(phase: "app.download.ret",
+                "kind=\(kind) id=\(id) exists=\(exists) isDir=\(isDir.boolValue) size=\(size) path=\(path)")
     }
 
     /// 应用本地路径贴纸
@@ -299,6 +338,72 @@ final class LBBeautyController: ObservableObject {
 
     func clear() {
         FilterEngine.engine.filter.clear()
+    }
+
+    // MARK: - Compare Hold Bypass (按住对比)
+
+    /// Snapshot of every render module's `enable` flag, captured when the "hold to
+    /// compare" gesture begins so it can be faithfully restored on release. Covers the
+    /// exact set of modules `RoomVideoFilterConfig.clear()` touches.
+    private struct CompareBypassSnapshot {
+        let face: Bool
+        let style: Bool
+        let virtualBackground: Bool
+        let effect: Bool
+        let quality: Bool
+        let stiker: Bool
+        let beauty: Bool
+        let styleBeauty: Bool
+        let styleEffect: Bool
+    }
+
+    private var compareBypassSnapshot: CompareBypassSnapshot?
+
+    /// Begins "hold to compare": snapshots the current per-module `enable` flags, then
+    /// temporarily disables them so the preview shows the untouched original. Values,
+    /// selections and persistence are left untouched — this is a pure visual bypass, not
+    /// a destroy/rebuild. Idempotent: a second begin without an intervening end keeps the
+    /// original snapshot (never overwrites it with the already-disabled state).
+    func beginCompareBypass() {
+        guard compareBypassSnapshot == nil else { return }
+        let filter = FilterEngine.engine.filter
+        compareBypassSnapshot = CompareBypassSnapshot(
+            face: filter.face.enable,
+            style: filter.style.enable,
+            virtualBackground: filter.virtualBackground.enable,
+            effect: filter.effect.enable,
+            quality: filter.quality.enable,
+            stiker: filter.stiker.enable,
+            beauty: filter.beauty.enable,
+            styleBeauty: filter.styleBeauty.enable,
+            styleEffect: filter.styleEffect.enable
+        )
+        filter.face.enable = false
+        filter.style.enable = false
+        filter.virtualBackground.enable = false
+        filter.effect.enable = false
+        filter.quality.enable = false
+        filter.stiker.enable = false
+        filter.beauty.enable = false
+        filter.styleBeauty.enable = false
+        filter.styleEffect.enable = false
+    }
+
+    /// Ends "hold to compare": restores every module's `enable` flag exactly as captured
+    /// at `beginCompareBypass`. No-op when there is no active snapshot (unbalanced end).
+    func endCompareBypass() {
+        guard let snapshot = compareBypassSnapshot else { return }
+        let filter = FilterEngine.engine.filter
+        filter.face.enable = snapshot.face
+        filter.style.enable = snapshot.style
+        filter.virtualBackground.enable = snapshot.virtualBackground
+        filter.effect.enable = snapshot.effect
+        filter.quality.enable = snapshot.quality
+        filter.stiker.enable = snapshot.stiker
+        filter.beauty.enable = snapshot.beauty
+        filter.styleBeauty.enable = snapshot.styleBeauty
+        filter.styleEffect.enable = snapshot.styleEffect
+        compareBypassSnapshot = nil
     }
 
     // MARK: - UI Slider Value Resolution

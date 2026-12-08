@@ -2,7 +2,7 @@ import AVFoundation
 import Photos
 import SVProgressHUD
 import CoreImage
-import gpupixel
+internal import gpupixel
 
 /// Export state
 enum VideoExportState: Equatable {
@@ -169,7 +169,6 @@ final class VideoExportManager: ObservableObject {
         config: VideoExportConfig = VideoExportConfig(),
         rotation: FilterVideoRotation = .rotation0,
         flipped: Bool = false,
-        virtualBackground: VirtualBackgroundFeature,
         onProgress: @escaping (Double) -> Void
     ) async throws -> URL {
         isCancelled = false
@@ -228,7 +227,7 @@ final class VideoExportManager: ObservableObject {
             progressSpan = needsAudio ? 0.95 : 1.0
 
             // Run the event-driven video pump (read → filter → write, no blocking waits).
-            try await runPump(reader: reader, writer: writer, config: config, virtualBackground: virtualBackground, onProgress: onProgress)
+            try await runPump(reader: reader, writer: writer, config: config, onProgress: onProgress)
 
             // Finish writing the processed video (async).
             let processedVideoURL: URL
@@ -323,7 +322,6 @@ final class VideoExportManager: ObservableObject {
         reader: VideoAssetReader,
         writer: VideoAssetWriter,
         config: VideoExportConfig,
-        virtualBackground: VirtualBackgroundFeature,
         onProgress: @escaping (Double) -> Void
     ) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -355,7 +353,7 @@ final class VideoExportManager: ObservableObject {
                     }
                 }()
                 Self.elog("═══ START total=\(self.pumpTotalFrames) beauty=\(beautyEnabled) vb=\(vbEnabled) audio=false(phase1) quality=\(config.quality) ═══")
-                let processor = ExportFrameProcessor(virtualBackground: virtualBackground, deliveryQueue: self.pumpQueue)
+                let processor = ExportFrameProcessor(deliveryQueue: self.pumpQueue)
                 processor.begin(vbEnabled: vbEnabled, beautyEnabled: beautyEnabled)
                 self.frameProcessor = processor
 

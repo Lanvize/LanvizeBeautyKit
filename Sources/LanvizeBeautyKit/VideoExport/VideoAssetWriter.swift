@@ -1,7 +1,7 @@
 import AVFoundation
 import CoreVideo
 import CoreImage
-import gpupixel
+internal import gpupixel
 
 /// Error types for video asset writing
 enum VideoAssetWriterError: Error, LocalizedError {

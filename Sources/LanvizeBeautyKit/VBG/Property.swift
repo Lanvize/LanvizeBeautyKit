@@ -1,5 +1,6 @@
 
 import Foundation
+import LanvizeVideoCore
 import os.lock
 
 @propertyWrapper

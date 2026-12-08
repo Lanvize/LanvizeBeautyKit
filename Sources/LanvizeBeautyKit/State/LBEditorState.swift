@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import Combine
-import gpupixel
+internal import gpupixel
 
 public enum LBSourceType: String, CaseIterable, Identifiable, Hashable, Codable {
     case camera
@@ -150,6 +150,12 @@ public final class LBEditorState: ObservableObject {
 
     private(set) var panelMapper = LBBottomPanelMapper()
 
+    /// 每个（子）tab 在本会话内「最后一次选中项」的内存记忆：切走记录、切回优先恢复，
+    /// 使贴纸/特效/虚拟背景等共用同一选中槽的独立特征在切 tab 往返后不丢选中。
+    /// 非持久化（内存级，随本 `LBEditorState` 实例生命周期）。必须在「引擎被清空」的动作
+    /// （一键重置 / 关分类开关 / 当前类重置）时同步失效，否则会“复活”引擎已不再渲染的选中。
+    private var rememberedSelection: [String: LBPanelItemSource] = [:]
+
     var defaultBottomBarTabs: [PrimaryTab] {
         Self.defaultBottomBarTabs
     }
@@ -225,6 +231,15 @@ public final class LBEditorState: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // 监听本地导入贴纸仓库变化（导入/删除后失效面板缓存并刷新）
+        LocalStickerRepository.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?._cachedPanelModel = nil
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
         // 冷启动并行预取两个类别，最小化首次切 Tab 的空窗
         Task {
             await MaterialCatalog.shared.preloadAll()
@@ -256,6 +271,11 @@ public final class LBEditorState: ObservableObject {
         stickerMaterials
     }
 
+    /// 本地导入贴纸列表（持久化，来自 `LocalStickerRepository`）。
+    var localStickerItems: [LocalStickerRepository.LocalStickerItem] {
+        LocalStickerRepository.shared.items
+    }
+
     func getStickerDownloadState(for id: String) -> StickerDownloadState {
         MaterialCatalog.shared.stickerState(for: id).toStickerDownloadState()
     }
@@ -267,8 +287,7 @@ public final class LBEditorState: ObservableObject {
     /// 下载并应用贴纸
     func downloadAndApplySticker(id: String) async throws {
         let path = try await MaterialCatalog.shared.downloadSticker(id: id)
-        FilterEngine.engine.filter.stiker.value = .path(path: path)
-        FilterEngine.engine.filter.stiker.enable = true
+        FilterEngine.engine.filter.stiker.apply(path: path)
     }
 
     // MARK: - Style Filter (滤镜) - 新 API
@@ -321,7 +340,7 @@ public final class LBEditorState: ObservableObject {
     }
 
     private func panelModelCacheKey() -> String {
-        "\(activeTab)-\(selectedContentItemSource?.domainKey ?? "")-\(styleFilterCategorySelected)-\(leadingControlRefreshToken)-\(selectedMakeupCategoryID ?? "")"
+        "\(activeTab)-\(selectedContentItemSource?.domainKey ?? "")-\(styleFilterCategorySelected)-\(leadingControlRefreshToken)-\(selectedMakeupCategoryID ?? "")-local\(LocalStickerRepository.shared.items.count)"
     }
 
     /// Resolves the slider UI position for a panel item source.
@@ -378,13 +397,13 @@ public final class LBEditorState: ObservableObject {
       }
       
         activeTab = tab
-        selectedContentItemSource = defaultSelectionSource(for: tab)
+        selectedContentItemSource = resolveSelection(for: tab)
         isBottomPanelPresented = true
     }
 
     func selectTab(_ tab: PrimaryTab) {
         activeTab = tab
-        selectedContentItemSource = defaultSelectionSource(for: tab)
+        selectedContentItemSource = resolveSelection(for: tab)
         // 如果没有选中任何项目，确保 slider 不显示
         if selectedContentItemSource == nil {
             showsIntensitySlider = false
@@ -396,7 +415,7 @@ public final class LBEditorState: ObservableObject {
         case (.beauty, _):
             if let sub = PrimaryTab.BeautySubTab(rawValue: subTab) {
                 activeTab = .beauty(sub)
-                selectedContentItemSource = defaultSelectionSource(for: activeTab)
+                selectedContentItemSource = resolveSelection(for: activeTab)
             }
         case (.makeup, _):
             if let sub = PrimaryTab.MakeupSubTab(rawValue: subTab) {
@@ -405,16 +424,16 @@ public final class LBEditorState: ObservableObject {
                 if sub == .single {
                     selectedMakeupCategoryID = MakeupCategory.all.first?.id
                 }
-                selectedContentItemSource = defaultSelectionSource(for: activeTab)
+                selectedContentItemSource = resolveSelection(for: activeTab)
             } else if let category = MakeupCategory.all.first(where: { $0.id == subTab || $0.name == subTab }) {
                 activeTab = .makeup(.single)
                 selectedMakeupCategoryID = category.id
-                selectedContentItemSource = defaultSelectionSource(for: activeTab)
+                selectedContentItemSource = resolveSelection(for: activeTab)
             }
         case (.stickerEffect, _):
             if let sub = PrimaryTab.StickerEffectSubTab(rawValue: subTab) {
                 activeTab = .stickerEffect(sub)
-                selectedContentItemSource = defaultSelectionSource(for: activeTab)
+                selectedContentItemSource = resolveSelection(for: activeTab)
             }
         case (.filter, _):
             if subTab == FilterTab.filter.title {
@@ -427,7 +446,7 @@ public final class LBEditorState: ObservableObject {
 
     func selectPrimaryTab(_ tab: PrimaryTab) {
         activeTab = tab
-        selectedContentItemSource = defaultSelectionSource(for: tab)
+        selectedContentItemSource = resolveSelection(for: tab)
     }
 
     func dismissBottomPanel() {
@@ -436,6 +455,10 @@ public final class LBEditorState: ObservableObject {
 
     func selectContentItem(_ source: LBPanelItemSource) {
         selectedContentItemSource = source
+        // 记下当前 tab 的选中（含显式“无”），供切走再切回时恢复。
+        if let key = selectionMemoryKey(for: activeTab) {
+            rememberedSelection[key] = source
+        }
         let panel = currentPanelModel
         if let selectedItem = panel.contentItems.first(where: { $0.source == source }) {
             showsIntensitySlider = selectedItem.sliderValue != nil
@@ -445,7 +468,62 @@ public final class LBEditorState: ObservableObject {
     }
 
     func resetCurrentSelection() {
+        // 当前类重置：先失效本 tab 记忆，再回落默认，避免切回又“复活”旧选中。
+        if let key = selectionMemoryKey(for: activeTab) {
+            rememberedSelection.removeValue(forKey: key)
+        }
         selectedContentItemSource = defaultSelectionSource(for: activeTab)
+    }
+
+    // MARK: - 每 tab 选中记忆（内存级）
+
+    /// 记忆键。`beauty` 返回 nil（无“无”项、不参与记忆）；单点妆按分类细分，跨分类互不串。
+    /// 用 `selectedMakeupCategoryID` 而非 `currentMakeupCategory`，避免依赖 `activeTab` 时序。
+    private func selectionMemoryKey(for tab: PrimaryTab) -> String? {
+        switch tab {
+        case .beauty:
+            return nil
+        case .makeup(let sub):
+            switch sub {
+            case .style:
+                return "makeup.style"
+            case .single:
+                let cat = selectedMakeupCategoryID ?? MakeupCategory.all.first?.id ?? "none"
+                return "makeup.single.\(cat)"
+            }
+        case .filter:
+            return "filter"
+        case .stickerEffect(let sub):
+            switch sub {
+            case .sticker: return "se.sticker"
+            case .effects: return "se.effects"
+            case .virtualBackground: return "se.vbg"
+            }
+        }
+    }
+
+    /// 切 tab 时的选中解析：先取本会话记忆，未命中再回落既有默认
+    /// （美妆/风格妆仍从 `BeautyPreferenceStore` 恢复，行为不回归）。
+    private func resolveSelection(for tab: PrimaryTab) -> LBPanelItemSource? {
+        if let key = selectionMemoryKey(for: tab), let remembered = rememberedSelection[key] {
+            return remembered
+        }
+        return defaultSelectionSource(for: tab)
+    }
+
+    /// 清空全部会话记忆。一键重置引擎后调用，确保随后切 tab 全部回落“无”。
+    func clearAllSelectionMemory() {
+        rememberedSelection.removeAll()
+    }
+
+    /// 关闭某分类开关（引擎已清空该分类渲染）后清除其记忆，使切回显示“无”，与引擎一致。
+    func clearSelectionMemory(forCategoryID categoryID: String) {
+        switch categoryID {
+        case "虚拟背景": rememberedSelection.removeValue(forKey: "se.vbg")
+        case "特效": rememberedSelection.removeValue(forKey: "se.effects")
+        case "贴纸": rememberedSelection.removeValue(forKey: "se.sticker")
+        default: break
+        }
     }
 
     private func defaultSelectionSource(for tab: PrimaryTab) -> LBPanelItemSource? {

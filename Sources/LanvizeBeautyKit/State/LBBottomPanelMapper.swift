@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+internal import gpupixel
 
 // MARK: - 鉴权调试：素材 id/key dump
 //
@@ -416,6 +417,39 @@ struct LBBottomPanelMapper {
         sliderValue: nil,
         source: .sticker("lb_none")
       ), at: 0)
+
+      // 本地导入贴纸：紧随「无」之后。缩略图用本地 UIImage（stickerThumb 模板 image 优先于 imageURL），
+      // 无缩略图时回退占位图标。id 走 `local_` 命名空间，与服务端素材互不冲突。
+      let localItems = state.localStickerItems.map { local -> LBPanelContentItem in
+        LBPanelContentItem(
+          id: local.id,
+          title: local.name,
+          image: LocalStickerRepository.shared.thumbnail(for: local.id) ?? lbImage("lb_none"),
+          imageURL: nil,
+          styleType: .stickerThumb,
+          isSelected: state.selectedContentItemSource == .sticker(local.id),
+          isDisabled: false,
+          badge: .none,
+          sliderValue: nil,
+          source: .sticker(local.id)
+        )
+      }
+      if !localItems.isEmpty {
+        items.insert(contentsOf: localItems, at: 1)
+      }
+
+      // 「导入」入口（末尾，操作项：点击弹文件选择器）。
+      items.append(LBPanelContentItem(
+        id: "sticker_import",
+        title: "导入",
+        image: lbImage("bg_add") ?? UIImage(systemName: "plus"),
+        imageURL: nil,
+        styleType: .stickerThumb,
+        badge: .new,
+        actionType: .add,
+        sliderValue: nil,
+        source: .customAction("sticker_import")
+      ))
       template = .stickerThumb
 
     case .effects:

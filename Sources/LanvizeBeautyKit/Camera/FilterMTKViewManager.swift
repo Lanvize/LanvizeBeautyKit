@@ -1,56 +1,48 @@
 import UIKit
+import LanvizeVideoCore
 
-/// Manager for the shared preview view singleton instance.
-/// Prevents duplicate creation during SwiftUI updates by reusing existing view.
+/// 共享预览视图的单例。SwiftUI 的 `updateUIView` 会反复走 representable，
+/// 每次新建视图会丢掉正在显示的帧、重编译预览管线；复用把这两件事都消掉。
 final class FilterMTKViewManager {
-    
-    // MARK: - Singleton
-    
+
     static let shared = FilterMTKViewManager()
-    
-    // MARK: - Properties
-    
-    private(set) var currentView: FilterPreviewView?
+
+    private(set) var currentView: MetalPreviewView?
     private let viewLock = NSLock()
-    
-    // MARK: - Initialization
-    
+
     private init() {}
-    
-    // MARK: - Public Methods
-    
-    /// Get existing view or create new one if none exists.
-    /// Thread-safe via lock.
-    func getOrReuseView() -> FilterPreviewView {
+
+    /// 已有则复用，没有则新建。线程安全。
+    ///
+    /// 新建时立刻注入 `GPUContext`，让两条预览渲染管线（BGRA / NV12）在进页时
+    /// 就编译完，而不是卡在第一帧相机回调上。
+    func getOrReuseView() -> MetalPreviewView {
         viewLock.lock()
         defer { viewLock.unlock() }
-        
+
         if let existingView = currentView {
             return existingView
         }
-        
-        let view = FilterPreviewView()
+
+        let view: MetalPreviewView
+        if let context = try? GPUContext() {
+            view = MetalPreviewView(context: context)
+        } else {
+            view = MetalPreviewView()
+        }
         currentView = view
         return view
     }
-    
-    /// Force cleanup all resources in the managed view.
-    /// Called during state transitions to ensure clean state.
-    /// Note: This only clears textures and flushes cache, does NOT destroy Metal resources.
+
     func forceCleanup() {
         viewLock.lock()
         defer { viewLock.unlock() }
-        
         currentView?.forceCleanup()
     }
-    
-    /// Release the managed view reference.
-    /// Called when the view is no longer needed.
-    /// Note: This performs full cleanup (destroys Metal resources) and clears the reference.
+
     func releaseView() {
         viewLock.lock()
         defer { viewLock.unlock() }
-        
         currentView?.cleanup()
         currentView = nil
     }

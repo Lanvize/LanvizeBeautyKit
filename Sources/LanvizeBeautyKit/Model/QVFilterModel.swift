@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+internal import gpupixel
 
 
 // MARK: - Tab Definitions
@@ -64,7 +65,9 @@ struct FaceParamItem: Identifiable {
 }
 
 extension FaceParamItem {
-  // UI 0~1 直接透传到 SDK。C++ bridge (RTCBeautyFilter.mm) 负责转换为各参数实际范围。
+  // UI 0~1 经 RoomFaceFilter.Key.range 归一化写入 SDK，C++ bridge (RTCBeautyFilter.mm)
+  // 再转换为各参数实际范围。各参数满档目标/默认值规范见 OpenSpec change
+  // `align-face-beauty-param-ranges`（如美白 UI 0~1 → SetWhite 0~0.5 单向）。
   static let all: [FaceParamItem] = [
     FaceParamItem(id: "f1",   name: "美白",    key: .white),
     FaceParamItem(id: "f2",   name: "磨皮",    key: .buffing),
@@ -88,8 +91,17 @@ public struct StylePresetItem: Identifiable {
   public let id: String
   public let name: String
   public let imageName: String
-  public let `case`: RoomStyleBeautyCase
-  
+  /// 内部：这是 gpupixel 的枚举，公开出去就把整个 gpupixel 模块拖进 Kit 的 ABI。
+  /// 宿主对它唯一的问题是「这一项是不是『无』」，由 `appliesNoStyle` 回答。
+  let `case`: RoomStyleBeautyCase
+
+  /// 该预设是否代表「不施加风格」，即列表首项的「无」。
+  ///
+  /// 宿主原先写 `preset.case != .none`——为那一个比较，`case` 必须公开，
+  /// 而它一公开，`RoomStyleBeautyCase` 就得公开，gpupixel 也就得跟着公开。
+  /// 把判断本身搬进来，宿主问的还是同一个问题，却不再需要看见答案的类型。
+  public var appliesNoStyle: Bool { self.case == .none }
+
   public var icon: UIImage? {
     if id == "none" {
       return lbImage("lb_none")

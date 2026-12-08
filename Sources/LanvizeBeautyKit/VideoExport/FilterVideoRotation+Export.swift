@@ -1,10 +1,10 @@
 import CoreGraphics
 import UIKit
-import gpupixel
+internal import gpupixel
 
 /// Single source of truth for turning the user-driven `FilterVideoRotation` into the
-/// three geometric expressions used across the app. Preview applies it as a CALayer
-/// transform (`FilterPreviewView.applyTransform`); video export applies it as the
+/// three geometric expressions used across the app. Preview applies it as shader
+/// sampling (`MetalPreviewView.setRotation`); video export applies it as the
 /// container `AVAssetWriterInput.transform`; photo export bakes it into the saved
 /// image's orientation. All three read the same angle so preview ↔ export stay
 /// consistent (所见即所得). Rotation is never baked into pixels.
@@ -27,7 +27,7 @@ extension FilterVideoRotation {
         }
     }
 
-    /// Clockwise rotation angle in radians, matching `FilterPreviewView.applyTransform`.
+    /// Clockwise rotation angle in radians, matching `MetalPreviewView` shader rotation.
     var exportAngle: CGFloat {
         switch self {
         case .rotation0:   return 0
@@ -81,6 +81,29 @@ extension FilterVideoRotation {
         case (.rotation180, true):  return .downMirrored
         case (.rotation270, true):  return .rightMirrored
         @unknown default:           return .up
+        }
+    }
+
+    /// 特效「镜像」(SDK `.Flip`) 的翻转轴标志 `(flipFlag, flipYFlag)`。
+    ///
+    /// 镜像在观看者屏幕空间恒为**水平**翻转,但 SDK 在内容(buffer)空间操作、且发生在宿主
+    /// 几何旋转之前。当显示旋转为 90°/270° 时,buffer 的 X 轴会映射到屏幕的 Y 轴,故此时
+    /// 需改翻 Y 才能在屏幕上呈现水平镜像:
+    ///
+    /// - 0° / 180°  → 翻 X `(1, 0)`
+    /// - 90° / 270° → 翻 Y `(0, 1)`
+    ///
+    /// 宿主据此把 `(flipFlag, flipYFlag)` 喂给 SDK,使预览与导出在所有旋转角都呈现水平镜像。
+    /// 这是 `effect-mirror` 能力"镜像轴 = f(θ)"不变量的**唯一映射来源**(见
+    /// fix-effect-mirror-rotation-axis)。90° vs 270° 的方向若真机反了,在此处对调。
+    var mirrorEffectAxisFlags: (flipX: Float, flipY: Float) {
+        switch self {
+        case .rotation0, .rotation180:
+            return (1, 0)
+        case .rotation90, .rotation270:
+            return (0, 1)
+        @unknown default:
+            return (1, 0)
         }
     }
 }

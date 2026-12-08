@@ -2,8 +2,9 @@ import UIKit
 import SwiftUI
 import Combine
 internal import MetalKit
-import gpupixel
+internal import gpupixel
 import SVProgressHUD
+import UniformTypeIdentifiers
 
 @MainActor
 public final class LBEditorViewController: UIViewController {
@@ -80,6 +81,8 @@ public final class LBEditorViewController: UIViewController {
   private let mediaController = LBMediaController()
   private let beautyCoordinator: BeautyCoordinator
   private var imagePickerDelegate: LBImagePickerDelegate?
+  /// 保留本地贴纸文件选择器的 delegate（闭包式），避免 present 后被释放。
+  private var stickerDocumentPickerDelegate: StickerDocumentPickerDelegate?
   private let onRequestReselectImage: (() -> Void)?
   private let onDismiss: () -> Void
   private var currentTopSafeAreaInset: CGFloat = 0
@@ -87,6 +90,10 @@ public final class LBEditorViewController: UIViewController {
   private var topBarHeightConstraint: NSLayoutConstraint?
   private let launchConfig: EditorLaunchConfig?
   private var cancellables = Set<AnyCancellable>()
+
+  /// 本次进入编辑器会话最近一次已提示的鉴权原因。`viewDidAppear` 重置为 nil，
+  /// 避免弱网下每次触达能力都弹（会话按原因去重）；原因“升级”可再弹一次；重进编辑器可再弹。
+  private var lastToastedAuthReasonThisSession: AuthReason?
   
   private let contentHostView = UIView()
   private let topBarView = LBEditorTopBarView()
@@ -202,6 +209,10 @@ public final class LBEditorViewController: UIViewController {
     beautyCoordinator.restorePersistedState()
     setupInitial(config: launchConfig)
 
+    // 进入美颜模块：在线鉴权非健康（含宽限进行中）则弹一次原因提示（本会话按原因去重）。
+    lastToastedAuthReasonThisSession = nil
+    notifyIfBeautyUnavailable()
+
     // Load video if this is a video editing session
     if state.sourceType == .video, let videoURL = state.videoURL {
       loadVideoForEditing(videoURL)
@@ -215,6 +226,9 @@ public final class LBEditorViewController: UIViewController {
   
   public override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 兜底：若在「按住对比」过程中退出（松手回调可能不触发），先还原快照的启用态，
+    // 再走清理，避免遗留隐藏态。无快照时为 no-op。
+    beautyCoordinator.beautyController.endCompareBypass()
     mediaController.cleanup()
   }
   
@@ -300,13 +314,16 @@ public final class LBEditorViewController: UIViewController {
           self?.applySliderChange(sliderId: sliderId, value: value)
         },
         onHoldBegin: { [weak self] in
-          self?.beautyCoordinator.beautyController.clear()
+          self?.beautyCoordinator.beautyController.beginCompareBypass()
         },
         onHoldEnd: { [weak self] in
-            self?.beautyCoordinator.restorePersistedState()
+            self?.beautyCoordinator.beautyController.endCompareBypass()
         },
         onPrimaryActionTap: { [weak self] in
           self?.handlePrimaryActionTap()
+        },
+        onContentItemDelete: { [weak self] source in
+          self?.handleLocalStickerDelete(source)
         }
       )
     )
@@ -329,6 +346,28 @@ public final class LBEditorViewController: UIViewController {
         self?.state.leadingControlRefreshToken = UUID()
       }
       .store(in: &cancellables)
+
+    // 回前台时催促内核立即在线复核（`recheckNow`）；封装层不自行改 `auth`，
+    // 恢复经内核镜像通道 → `revision` → UI 自动解除置灰。
+    NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+      .sink { _ in
+        FilterEngine.recheckNow()
+      }
+      .store(in: &cancellables)
+  }
+
+  /// 在线鉴权非健康（宽限进行中 / 到期 / 判否）时按原因弹一次提示（本会话按原因去重，
+  /// 原因升级可再弹）。返回当前是否处于非健康态（供调用方判定是否还需 item 级提示）。
+  @discardableResult
+  private func notifyIfBeautyUnavailable() -> Bool {
+    guard let toast = BeautyAuthorizationService.shared.currentAuthToast() else {
+      return false
+    }
+    if lastToastedAuthReasonThisSession != toast.reason {
+      lastToastedAuthReasonThisSession = toast.reason
+      SVProgressHUD.showInfo(withStatus: toast.message)
+    }
+    return true
   }
 
   private func updateBottomOverlayHeight(isPresented: Bool, animated: Bool) {
@@ -473,91 +512,20 @@ public final class LBEditorViewController: UIViewController {
   private func handlePrimaryActionTap() {
     state.dismissBottomPanel()
 
-    // Handle video export separately
+    // Video: export directly at the native-resolution default (WYSIWYG). No quality selector.
     if state.sourceType == .video, let videoURL = state.videoURL {
-      presentExportQualitySelector(for: videoURL)
+      startVideoExport(videoURL: videoURL, quality: ExportResolutionConfig.defaultVideoQuality)
       return
     }
 
-    // Live camera: a real-time frame has a single size, so the resolution selector is
-    // meaningless. Fire the capture directly (the camera branch in `capturePhoto` ignores
-    // the resolution). The selector is reserved for photo editing.
-    if state.sourceType == .camera {
-      NotificationCenter.default.post(
-        name: .lbEditorCaptureRequested,
-        object: nil,
-        userInfo: ["resolution": ExportResolutionConfig.defaultPhotoResolution.rawValue]
-      )
-      return
-    }
-
-    // Photo: choose resolution (original / 1080P), mirroring the video quality sheet.
-    presentPhotoResolutionSelector()
-  }
-
-  private func presentPhotoResolutionSelector() {
-    // 全局开关关闭时，跳过选择器，直接使用默认分辨率导出。
-    guard ExportResolutionConfig.allowUserSelection else {
-      NotificationCenter.default.post(
-        name: .lbEditorCaptureRequested,
-        object: nil,
-        userInfo: ["resolution": ExportResolutionConfig.defaultPhotoResolution.rawValue]
-      )
-      return
-    }
-
-    let alert = UIAlertController(title: "选择导出分辨率", message: nil, preferredStyle: .actionSheet)
-
-    for resolution in PhotoExportResolution.allCases {
-      alert.addAction(UIAlertAction(title: resolution.rawValue, style: .default) { _ in
-        NotificationCenter.default.post(
-          name: .lbEditorCaptureRequested,
-          object: nil,
-          userInfo: ["resolution": resolution.rawValue]
-        )
-      })
-    }
-
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-
-    if let popover = alert.popoverPresentationController {
-      popover.sourceView = view
-      popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
-      popover.permittedArrowDirections = []
-    }
-
-    present(alert, animated: true)
+    // Photo & live camera: WYSIWYG — save the on-screen preview frame directly. No resolution
+    // selector; `capturePhoto()` always grabs the current-resolution processed frame.
+    NotificationCenter.default.post(name: .lbEditorCaptureRequested, object: nil)
   }
 
   // MARK: - Video Export
 
   private var videoExportManager: VideoExportManager?
-
-  private func presentExportQualitySelector(for videoURL: URL) {
-    // 全局开关关闭时，跳过选择器，直接使用默认质量导出。
-    guard ExportResolutionConfig.allowUserSelection else {
-      startVideoExport(videoURL: videoURL, quality: ExportResolutionConfig.defaultVideoQuality)
-      return
-    }
-
-    let alert = UIAlertController(title: "选择导出质量", message: nil, preferredStyle: .actionSheet)
-
-    for quality in VideoExportQuality.allCases {
-      alert.addAction(UIAlertAction(title: quality.rawValue, style: .default) { [weak self] _ in
-        self?.startVideoExport(videoURL: videoURL, quality: quality)
-      })
-    }
-
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-
-    if let popover = alert.popoverPresentationController {
-      popover.sourceView = view
-      popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
-      popover.permittedArrowDirections = []
-    }
-
-    present(alert, animated: true)
-  }
 
   private func startVideoExport(videoURL: URL, quality: VideoExportQuality) {
     let manager = VideoExportManager()
@@ -577,8 +545,7 @@ public final class LBEditorViewController: UIViewController {
           sourceURL: videoURL,
           config: VideoExportConfig(quality: quality, preserveAudio: true),
           rotation: self.mediaController.currentRotation,
-          flipped: self.mediaController.isFlipped,
-          virtualBackground: self.mediaController.exportVirtualBackground
+          flipped: self.mediaController.isFlipped
         ) { progress in
           // Progress is handled by VideoExportManager via SVProgressHUD
         }
@@ -631,6 +598,8 @@ public final class LBEditorViewController: UIViewController {
     } else {
       // ON→OFF: Clear selection
       state.selectedContentItemSource = nil
+      // 关分类开关＝引擎清空该分类渲染：同步失效该 tab 记忆，切回显示“无”。
+      state.clearSelectionMemory(forCategoryID: categoryID)
     }
 
     // Delegate to BeautyCoordinator
@@ -682,9 +651,15 @@ public final class LBEditorViewController: UIViewController {
   }
   
   private func handleContentItemSelection(_ source: LBPanelItemSource) {
-    // 两级鉴权：用户显式点击未授权项 → 不应用、不改选中、不下载，弹「该功能未授权」toast。
+    // 调用美颜能力：先按当前鉴权原因弹一次全局提示（含宽限进行中——能力仍可用，
+    // 弹软提示后继续应用，不阻断）。
+    let nonHealthy = notifyIfBeautyUnavailable()
+    // 两级鉴权：用户显式点击未授权项 → 不应用、不改选中、不下载。
     if !BeautyAuthorizationService.shared.isItemAuthorized(source) {
-      SVProgressHUD.showInfo(withStatus: "该功能未授权")
+      // 优先级：非健康态已弹全局提示，不再叠加 item 级；仅健康态单项未授权弹 item 级。
+      if !nonHealthy {
+        SVProgressHUD.showInfo(withStatus: "该功能未授权")
+      }
       return
     }
 
@@ -705,6 +680,17 @@ public final class LBEditorViewController: UIViewController {
     if id == "lb_none" {
       state.selectContentItem(.sticker(id))
       beautyCoordinator.disableSticker()
+      return
+    }
+
+    // 本地导入贴纸：无需下载，直接按沙盒本地路径应用（文件/目录均可，桥接层会处理目录压包）。
+    if LocalStickerRepository.isLocalStickerId(id) {
+      state.selectContentItem(.sticker(id))
+      guard let path = LocalStickerRepository.shared.packagePath(for: id) else {
+        SVProgressHUD.showError(withStatus: "本地贴纸已失效")
+        return
+      }
+      beautyCoordinator.beautyController.applySticker(path)
       return
     }
 
@@ -823,9 +809,61 @@ public final class LBEditorViewController: UIViewController {
     switch actionID {
     case "virtual_bg_add", "virtual_bg_edit":
       presentImagePickerForVirtualBackground()
+    case "sticker_import":
+      presentDocumentPickerForSticker()
     default:
       break
     }
+  }
+
+  // MARK: - 本地导入贴纸
+
+  /// 弹出系统文件选择器，放开为可选中一切（文件 / 文件夹 / 包）。
+  ///
+  /// `.gpres` 无系统内建 UTI，且本 SDK 为 SPM 库、无法在宿主 `Info.plist` 注册自定义导出类型，
+  /// 因此不做单独类型适配；改用 UTI 树总根 `public.item` 让所有条目都显示并可选，
+  /// 合法性交由导入后的 `LocalStickerRepository.validate(url:kind:)`（魔数 / 配置校验）兜底。
+  private func presentDocumentPickerForSticker() {
+    let types: [UTType] = [.item]
+
+    let delegate = StickerDocumentPickerDelegate { [weak self] url in
+      self?.importLocalSticker(from: url)
+    } onCancel: { }
+    stickerDocumentPickerDelegate = delegate
+
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+    picker.delegate = delegate
+    picker.allowsMultipleSelection = false
+    present(picker, animated: true)
+  }
+
+  /// 处理选中的本地贴纸 URL：security-scoped 访问 → 拷贝入沙盒仓库 → 校验 → 应用。
+  private func importLocalSticker(from url: URL) {
+    let accessing = url.startAccessingSecurityScopedResource()
+    defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+
+    do {
+      let item = try LocalStickerRepository.shared.importPackage(from: url)
+      state.selectContentItem(.sticker(item.id))
+      if let path = LocalStickerRepository.shared.packagePath(for: item.id) {
+        beautyCoordinator.beautyController.applySticker(path)
+      }
+      // 触发面板刷新（仓库变更已发布，此处兜底失效缓存）。
+      state.leadingControlRefreshToken = UUID()
+    } catch {
+      SVProgressHUD.showError(withStatus: (error as? LocalStickerRepository.ImportError)?.errorDescription ?? "导入失败")
+    }
+  }
+
+  /// 删除本地导入贴纸：若正被应用则先清除，再从仓库删除并刷新面板。
+  private func handleLocalStickerDelete(_ source: LBPanelItemSource) {
+    guard case .sticker(let id) = source, LocalStickerRepository.isLocalStickerId(id) else { return }
+    if state.selectedContentItemSource == .sticker(id) {
+      state.selectContentItem(.sticker("lb_none"))
+      beautyCoordinator.disableSticker()
+    }
+    LocalStickerRepository.shared.delete(id: id)
+    state.leadingControlRefreshToken = UUID()
   }
 
     private func presentImagePickerForVirtualBackground() {
@@ -1063,4 +1101,27 @@ public struct EditorScreen: UIViewControllerRepresentable {
 extension Notification.Name {
   static let lbEditorCaptureRequested = Notification.Name("lbEditorCaptureRequested")
   static let lbEditorFlipCamera = Notification.Name("lbEditorFlipCamera")
+}
+
+// MARK: - 本地贴纸文件选择器 Delegate（闭包式）
+
+/// `UIDocumentPickerViewController` 的闭包式 delegate，供本地导入贴纸使用。
+/// 由 `LBEditorViewController` 强引用保留，回调后自然释放。
+final class StickerDocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
+  private let onPick: (URL) -> Void
+  private let onCancel: () -> Void
+
+  init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+    self.onPick = onPick
+    self.onCancel = onCancel
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let url = urls.first else { onCancel(); return }
+    onPick(url)
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    onCancel()
+  }
 }

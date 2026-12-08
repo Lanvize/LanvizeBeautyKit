@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 import Combine
-import gpupixel
+internal import gpupixel
+import SVProgressHUD
 
 // MARK: - Public Entry Tab
 
@@ -36,6 +37,11 @@ public final class LanvizeBeautyPanelController: ObservableObject {
     private let beautyCoordinator: BeautyCoordinator
     private var cancellables = Set<AnyCancellable>()
 
+    /// 本次面板会话最近一次已提示的鉴权原因。`present()` 重置为 nil，避免弱网下每次
+    /// 触达能力都弹（会话去重）；原因“升级”（pending→expired/denied）时可再弹一次；
+    /// 重开面板可再弹。
+    private var lastToastedAuthReasonThisSession: AuthReason?
+
     /// 未授权 / 提示信息回调（宿主可接自己的 toast）。
     public var onMessage: ((String) -> Void)?
     /// 请求宿主弹出图片选择器以设置自定义虚拟背景；宿主选好后调用 `applyPickedBackgroundImage`。
@@ -45,13 +51,20 @@ public final class LanvizeBeautyPanelController: ObservableObject {
     /// 面板收起时回调（宿主可据此移除覆盖层）。
     public var onDismiss: (() -> Void)?
 
-    public init(
+    public convenience init(context: LanvizeBeautyPanelContext) {
+        self.init(context: context, previewBridge: nil)
+    }
+
+    /// `previewBridge` 只在包内可注入——见 `BeautyPreviewBridge` 上关于它为何不再公开的说明。
+    /// 公开入口一律走上面那个不带桥的重载，行为与此前公开签名默认 `nil` 时完全一致。
+    init(
         context: LanvizeBeautyPanelContext,
-        previewBridge: BeautyPreviewBridge? = nil
+        previewBridge: BeautyPreviewBridge?
     ) {
         self.state = LBEditorState(sourceType: .camera, panelContext: context)
         self.beautyCoordinator = BeautyCoordinator(mediaController: previewBridge)
         observeAuthRevision()
+        observeForegroundRecheck()
     }
 
     /// 从持久化恢复美颜状态到 SDK（进入预览/相机后调用一次）。
@@ -61,8 +74,11 @@ public final class LanvizeBeautyPanelController: ObservableObject {
 
     /// 打开面板（宿主美颜入口按钮可调用），可指定初始一级 tab。
     public func present(tab: LanvizeBeautyTab = .beauty) {
+        lastToastedAuthReasonThisSession = nil
         state.selectTab(tab.primaryTab)
         state.isBottomPanelPresented = true
+        // 进入美颜模块：在线鉴权非健康（含宽限进行中）则弹一次原因提示（本会话按原因去重）。
+        notifyIfBeautyUnavailable()
     }
 
     /// 选择器优先：仅呈现底部 launcher 选择器（美颜/美妆/滤镜/贴纸特效），不展开任何具体面板。
@@ -73,6 +89,10 @@ public final class LanvizeBeautyPanelController: ObservableObject {
 
     /// 收起面板。
     public func dismiss() {
+        lastToastedAuthReasonThisSession = nil
+        // 兜底：若在「按住对比」过程中面板被收起（松手回调可能不触发），
+        // 还原快照，避免美颜效果卡在临时隐藏态。无快照时为 no-op。
+        beautyCoordinator.beautyController.endCompareBypass()
         state.dismissBottomPanel()
         onDismiss?()
     }
@@ -95,6 +115,40 @@ public final class LanvizeBeautyPanelController: ObservableObject {
             .store(in: &cancellables)
     }
 
+    /// 回前台时催促内核立即在线复核（`recheckNow`）；封装层不自行改 `auth`，
+    /// 恢复经内核镜像通道 → `revision` → UI 自动解除置灰。
+    private func observeForegroundRecheck() {
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { _ in
+                FilterEngine.recheckNow()
+            }
+            .store(in: &cancellables)
+    }
+
+    /// 在线鉴权非健康（宽限进行中 / 到期 / 判否）时按原因弹一次提示（本会话按原因去重，
+    /// 原因升级可再弹）。返回当前是否处于非健康态（供调用方判定是否还需 item 级提示）。
+    @discardableResult
+    private func notifyIfBeautyUnavailable() -> Bool {
+        guard let toast = BeautyAuthorizationService.shared.currentAuthToast() else {
+            return false
+        }
+        if lastToastedAuthReasonThisSession != toast.reason {
+            lastToastedAuthReasonThisSession = toast.reason
+            presentGlobalToast(toast.message)
+        }
+        return true
+    }
+
+    /// 全局鉴权提示呈现：宿主接了 `onMessage` 走宿主，否则兜底 `SVProgressHUD`，
+    /// 避免 call 场景下宿主未接回调时提示被静默丢弃。
+    private func presentGlobalToast(_ message: String) {
+        if let onMessage {
+            onMessage(message)
+        } else {
+            SVProgressHUD.showInfo(withStatus: message)
+        }
+    }
+
     // MARK: - Panel Callbacks
 
     func handlePrimaryTabTap(_ tab: LBEditorState.PrimaryTab) {
@@ -108,8 +162,15 @@ public final class LanvizeBeautyPanelController: ObservableObject {
     }
 
     func handleContentItemSelection(_ source: LBPanelItemSource) {
+        // 调用美颜能力：先按当前鉴权原因弹一次全局提示（含宽限进行中——此时能力仍可用，
+        // 弹软提示后继续应用，不阻断）。返回是否非健康态。
+        let nonHealthy = notifyIfBeautyUnavailable()
         guard BeautyAuthorizationService.shared.isItemAuthorized(source) else {
-            onMessage?("该功能未授权")
+            // 优先级：非健康态已弹全局提示，不再叠加 item 级「该功能未授权」；
+            // 仅健康态下的单项未授权才弹 item 级提示。
+            if !nonHealthy {
+                onMessage?("该功能未授权")
+            }
             return
         }
         switch source {
@@ -128,7 +189,9 @@ public final class LanvizeBeautyPanelController: ObservableObject {
         let categoryID = currentCategoryID()
 
         if isOn && !state.currentPanelModel.leadingControl.categoryHasUsableFunction {
-            onMessage?("该功能未授权")
+            if !notifyIfBeautyUnavailable() {
+                onMessage?("该功能未授权")
+            }
             state.leadingControlRefreshToken = UUID()
             return
         }
@@ -139,6 +202,8 @@ public final class LanvizeBeautyPanelController: ObservableObject {
             state.selectedContentItemSource = noneSource(for: categoryID)
         } else {
             state.selectedContentItemSource = nil
+            // 关分类开关＝引擎清空该分类渲染：同步失效该 tab 记忆，切回显示“无”。
+            state.clearSelectionMemory(forCategoryID: categoryID)
         }
 
         beautyCoordinator.toggleCategory(categoryID, isOn: isOn)
@@ -158,11 +223,11 @@ public final class LanvizeBeautyPanelController: ObservableObject {
     }
 
     func onHoldBegin() {
-        beautyCoordinator.beautyController.clear()
+        beautyCoordinator.beautyController.beginCompareBypass()
     }
 
     func onHoldEnd() {
-        beautyCoordinator.restorePersistedState()
+        beautyCoordinator.beautyController.endCompareBypass()
     }
 
     func handlePrimaryActionTap() {
@@ -335,11 +400,8 @@ public final class LanvizeBeautyPanelViewController: UIHostingController<Lanvize
 
     public let controller: LanvizeBeautyPanelController
 
-    public init(
-        context: LanvizeBeautyPanelContext = .call,
-        previewBridge: BeautyPreviewBridge? = nil
-    ) {
-        let controller = LanvizeBeautyPanelController(context: context, previewBridge: previewBridge)
+    public init(context: LanvizeBeautyPanelContext = .call) {
+        let controller = LanvizeBeautyPanelController(context: context)
         self.controller = controller
         super.init(rootView: LanvizeBeautyPanelView(controller: controller))
         view.backgroundColor = .clear

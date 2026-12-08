@@ -37,6 +37,7 @@ enum VideoPlayerPreviewError: Error, LocalizedError {
 /// Output settings for video frames (BGRA format, Metal compatible)
 private let videoOutputSettings: [String: Any] = [
     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
     kCVPixelBufferMetalCompatibilityKey as String: true
 ]
 
