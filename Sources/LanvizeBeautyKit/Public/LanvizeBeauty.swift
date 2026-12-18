@@ -88,9 +88,8 @@ public enum LanvizeBeauty {
         _isReadySync = false
         readyLock.unlock()
 
-        // Pulls QVBeautyEntry.c into the process. QuickVO finds
-        // `qv_beauty_v1_process` with dlsym; that symbol is a default-visibility
-        // C export, not a Swift cdecl.
+        // Publishes the capture-path implementation and pulls in the C symbols
+        // QuickVO resolves with dlsym.
         QVBeauty.bindQuickVO()
 
         let ok = await FilterEngine.create(key: key, appID: id)

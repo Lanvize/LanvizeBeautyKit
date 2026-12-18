@@ -1,6 +1,7 @@
 import Combine
 import CoreVideo
 import Foundation
+import LanvizeGLBeautyC
 import LanvizeVideoCore
 import UIKit
 import gpupixel
@@ -21,26 +22,21 @@ typealias QVBeautyV1Out = @convention(c) (
     UnsafeMutableRawPointer, Int32, Int32, UnsafeMutableRawPointer?
 ) -> Void
 
-/// Empty C function in `QVBeautyEntry.c`. Calling it extracts that .o from the
-/// static archive. No arguments, so the Swift and C calling conventions match.
-@_silgen_name("qv_beauty_v1_link")
-func qv_beauty_v1_link()
-
 /// Join point for a host that also links QuickVO.
 ///
 /// QuickVO never `import`s this module. It finds `qv_beauty_v1_process` with
-/// `dlsym`. That symbol is defined in `QVBeautyEntry.c` with default visibility,
-/// not by `@_cdecl`: a Swift cdecl is exported under a mangled name, and App
-/// Store `stripSwiftSymbols` then drops it. `bindQuickVO()` — or
-/// `LanvizeBeauty.bootstrap`, which calls it — pulls the C `.o` in.
-/// `import LanvizeGLBeauty` alone is not enough.
+/// `dlsym`. That symbol is a default-visibility C export in `QVBeautyEntry.c`.
+/// The implementation is passed as a function pointer, so Release whole-module
+/// optimization may keep the Swift body private. `bindQuickVO()` — or
+/// `LanvizeBeauty.bootstrap`, which calls it — publishes the pointer and pulls
+/// the C object into the link. `import LanvizeGLBeauty` alone is not enough.
 public enum QVBeauty {
 
-    /// Force-link the QuickVO C ABI into a host and start observing filter state.
+    /// Publish the QuickVO C ABI and start observing filter state.
     /// Call once at process start, before joining a room. Safe to call again.
     @discardableResult
     public static func bindQuickVO() -> Bool {
-        qv_beauty_v1_link()
+        qv_beauty_v1_set_bodies(qv_beauty_v1_process_body, qv_beauty_v1_detach_body)
         qv_beauty_v1_touch()
         return true
     }

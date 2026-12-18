@@ -3,18 +3,33 @@
 
 #include <stdint.h>
 
-typedef void (*qv_beauty_v1_out)(void *buffer, int32_t rotation, int32_t flags, void *ctx);
+typedef void (*qv_beauty_v1_out)(void *_Nonnull buffer,
+                                  int32_t rotation,
+                                  int32_t flags,
+                                  void *_Nullable ctx);
 
-// dlsym targets. Default visibility is applied on the definitions.
-void qv_beauty_v1_process(void *buffer,
+typedef void (*qv_beauty_v1_process_fn)(void *_Nonnull buffer,
+                                         int32_t rotation,
+                                         int32_t flags,
+                                         qv_beauty_v1_out _Nonnull onMain,
+                                         qv_beauty_v1_out _Nonnull onLocal,
+                                         void *_Nullable ctx);
+
+typedef void (*qv_beauty_v1_detach_fn)(void *_Nullable ctx);
+
+// dlsym targets. Definitions carry default visibility and `used`.
+void qv_beauty_v1_process(void *_Nonnull buffer,
                           int32_t rotation,
                           int32_t flags,
-                          qv_beauty_v1_out onMain,
-                          qv_beauty_v1_out onLocal,
-                          void *ctx);
-void qv_beauty_v1_detach(void *ctx);
+                          qv_beauty_v1_out _Nonnull onMain,
+                          qv_beauty_v1_out _Nonnull onLocal,
+                          void *_Nullable ctx);
+void qv_beauty_v1_detach(void *_Nullable ctx);
 
-// Called from QVBeauty.bindQuickVO() to pull this object out of the static archive.
-void qv_beauty_v1_link(void);
+// Swift calls this from QVBeauty.bindQuickVO(). It both publishes the
+// implementation and pulls this object into the link. Must stay default
+// visibility: hiding it makes ld -r turn the symbol local.
+void qv_beauty_v1_set_bodies(qv_beauty_v1_process_fn _Nonnull process,
+                             qv_beauty_v1_detach_fn _Nonnull detach);
 
 #endif
