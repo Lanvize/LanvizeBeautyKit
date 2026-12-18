@@ -88,9 +88,9 @@ public enum LanvizeBeauty {
         _isReadySync = false
         readyLock.unlock()
 
-        // Pulls this `.o` into the process. Static archives otherwise drop it.
-        // QuickVO then finds `qv_beauty_v1_process` with `dlsym`; that C symbol
-        // stays in the export trie because it is `public` and `@used`.
+        // Pulls QVBeautyEntry.c into the process. QuickVO finds
+        // `qv_beauty_v1_process` with dlsym; that symbol is a default-visibility
+        // C export, not a Swift cdecl.
         QVBeauty.bindQuickVO()
 
         let ok = await FilterEngine.create(key: key, appID: id)

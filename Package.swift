@@ -67,9 +67,16 @@ let package = Package(
         .target(
             name: "LanvizeVideoCore"
         ),
+        // C ABI that QuickVO resolves with dlsym. Kept out of the Swift target
+        // because a target cannot mix Swift and C. Not a product: hosts get it
+        // by linking LanvizeGLBeauty or LanvizeBeautyKit.
+        .target(
+            name: "LanvizeGLBeautyC"
+        ),
         .target(
             name: "LanvizeGLBeauty",
             dependencies: [
+                "LanvizeGLBeautyC",
                 "LanvizeVideoCore",
                 .product(name: "gpupixel", package: "gpupixel-iOS"),
             ]

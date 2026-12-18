@@ -17,25 +17,30 @@ enum QVBeautyV1Flag {
     static let outSticker: Int32 = 1 << 1
 }
 
-public typealias QVBeautyV1Out = @convention(c) (
+typealias QVBeautyV1Out = @convention(c) (
     UnsafeMutableRawPointer, Int32, Int32, UnsafeMutableRawPointer?
 ) -> Void
 
+/// Empty C function in `QVBeautyEntry.c`. Calling it extracts that .o from the
+/// static archive. No arguments, so the Swift and C calling conventions match.
+@_silgen_name("qv_beauty_v1_link")
+func qv_beauty_v1_link()
+
 /// Join point for a host that also links QuickVO.
 ///
-/// QuickVO never `import`s this module (that would leak into the precompiled
-/// `.swiftinterface`). It finds `qv_beauty_v1_process` with `dlsym`. The C
-/// symbol has to be `public` and `@used`: a static archive drops an unreferenced
-/// `.o`, and the app linker's dead strip then drops an unreferenced hidden
-/// function, so `dlsym` never sees it. `bindQuickVO()` — or
-/// `LanvizeBeauty.bootstrap`, which calls it — pulls this `.o` in.
+/// QuickVO never `import`s this module. It finds `qv_beauty_v1_process` with
+/// `dlsym`. That symbol is defined in `QVBeautyEntry.c` with default visibility,
+/// not by `@_cdecl`: a Swift cdecl is exported under a mangled name, and App
+/// Store `stripSwiftSymbols` then drops it. `bindQuickVO()` — or
+/// `LanvizeBeauty.bootstrap`, which calls it — pulls the C `.o` in.
 /// `import LanvizeGLBeauty` alone is not enough.
 public enum QVBeauty {
 
-    /// Force-link this module into a QuickVO host and start observing filter state.
+    /// Force-link the QuickVO C ABI into a host and start observing filter state.
     /// Call once at process start, before joining a room. Safe to call again.
     @discardableResult
     public static func bindQuickVO() -> Bool {
+        qv_beauty_v1_link()
         qv_beauty_v1_touch()
         return true
     }
@@ -47,9 +52,9 @@ func qv_beauty_v1_touch() {
     QVCallBeautyEngine.shared.prepare()
 }
 
-@used
-@_cdecl("qv_beauty_v1_process")
-public func qv_beauty_v1_process(
+@inline(never)
+@_cdecl("qv_beauty_v1_process_body")
+func qv_beauty_v1_process_body(
     _ bufferPtr: UnsafeMutableRawPointer,
     _ rotation: Int32,
     _ flags: Int32,
@@ -68,9 +73,9 @@ public func qv_beauty_v1_process(
     )
 }
 
-@used
-@_cdecl("qv_beauty_v1_detach")
-public func qv_beauty_v1_detach(_ ctx: UnsafeMutableRawPointer?) {
+@inline(never)
+@_cdecl("qv_beauty_v1_detach_body")
+func qv_beauty_v1_detach_body(_ ctx: UnsafeMutableRawPointer?) {
     QVCallBeautyEngine.shared.detach(ctx)
 }
 
