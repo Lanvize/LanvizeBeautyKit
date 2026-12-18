@@ -88,8 +88,9 @@ public enum LanvizeBeauty {
         _isReadySync = false
         readyLock.unlock()
 
-        // Pulls the QuickVO capture-path hook into the process. Static archives
-        // otherwise drop the `.o`; QuickVO finds it later with `dlsym`.
+        // Pulls this `.o` into the process. Static archives otherwise drop it.
+        // QuickVO then finds `qv_beauty_v1_process` with `dlsym`; that C symbol
+        // stays in the export trie because it is `public` and `@used`.
         QVBeauty.bindQuickVO()
 
         let ok = await FilterEngine.create(key: key, appID: id)

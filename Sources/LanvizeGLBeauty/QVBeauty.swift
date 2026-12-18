@@ -17,17 +17,19 @@ enum QVBeautyV1Flag {
     static let outSticker: Int32 = 1 << 1
 }
 
-typealias QVBeautyV1Out = @convention(c) (
+public typealias QVBeautyV1Out = @convention(c) (
     UnsafeMutableRawPointer, Int32, Int32, UnsafeMutableRawPointer?
 ) -> Void
 
 /// Join point for a host that also links QuickVO.
 ///
 /// QuickVO never `import`s this module (that would leak into the precompiled
-/// `.swiftinterface`). It finds `qv_beauty_v1_process` with `dlsym` after this
-/// `.o` is in the process. Static archives drop unreferenced members, so a host
-/// that wants beauty must actually call this (or `LanvizeBeauty.bootstrap`, which
-/// does it) — `import LanvizeGLBeauty` alone is not enough.
+/// `.swiftinterface`). It finds `qv_beauty_v1_process` with `dlsym`. The C
+/// symbol has to be `public` and `@used`: a static archive drops an unreferenced
+/// `.o`, and the app linker's dead strip then drops an unreferenced hidden
+/// function, so `dlsym` never sees it. `bindQuickVO()` — or
+/// `LanvizeBeauty.bootstrap`, which calls it — pulls this `.o` in.
+/// `import LanvizeGLBeauty` alone is not enough.
 public enum QVBeauty {
 
     /// Force-link this module into a QuickVO host and start observing filter state.
@@ -45,8 +47,9 @@ func qv_beauty_v1_touch() {
     QVCallBeautyEngine.shared.prepare()
 }
 
+@used
 @_cdecl("qv_beauty_v1_process")
-func qv_beauty_v1_process(
+public func qv_beauty_v1_process(
     _ bufferPtr: UnsafeMutableRawPointer,
     _ rotation: Int32,
     _ flags: Int32,
@@ -65,8 +68,9 @@ func qv_beauty_v1_process(
     )
 }
 
+@used
 @_cdecl("qv_beauty_v1_detach")
-func qv_beauty_v1_detach(_ ctx: UnsafeMutableRawPointer?) {
+public func qv_beauty_v1_detach(_ ctx: UnsafeMutableRawPointer?) {
     QVCallBeautyEngine.shared.detach(ctx)
 }
 
