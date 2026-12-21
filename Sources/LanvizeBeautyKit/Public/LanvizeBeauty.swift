@@ -88,10 +88,6 @@ public enum LanvizeBeauty {
         _isReadySync = false
         readyLock.unlock()
 
-        // Publishes the capture-path implementation and pulls in the C symbols
-        // QuickVO resolves with dlsym.
-        QVBeauty.bindQuickVO()
-
         let ok = await FilterEngine.create(key: key, appID: id)
 
         #if DEBUG

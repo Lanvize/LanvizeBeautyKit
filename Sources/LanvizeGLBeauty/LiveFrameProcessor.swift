@@ -1,86 +1,73 @@
 import Combine
 import CoreVideo
 import Foundation
-import LanvizeGLBeautyC
 import LanvizeVideoCore
 import UIKit
 import gpupixel
 
-/// C ABI for the QuickVO capture path. Keep these bit layouts in lockstep with
-/// `QVBeautyPlugin` in the QuickVO sources — neither module imports the other.
-enum QVBeautyV1Flag {
-    static let preview: Int32 = 1 << 0
-    static let cameraFront: Int32 = 1 << 1
-    static let publishedMirror: Int32 = 1 << 2
-    static let filterGate: Int32 = 1 << 3
-
-    static let outDual: Int32 = 1 << 0
-    static let outSticker: Int32 = 1 << 1
-}
-
-typealias QVBeautyV1Out = @convention(c) (
-    UnsafeMutableRawPointer, Int32, Int32, UnsafeMutableRawPointer?
-) -> Void
-
-/// Join point for a host that also links QuickVO.
+/// One capture session's view of the current frame.
 ///
-/// QuickVO never `import`s this module. It finds `qv_beauty_v1_process` with
-/// `dlsym` in the loaded `LanvizeGLBeautyC` dynamic library. The implementation
-/// is passed as a function pointer, so Release whole-module optimization may
-/// keep the Swift body private. `bindQuickVO()` — or `LanvizeBeauty.bootstrap`,
-/// which calls it — publishes that pointer. `import LanvizeGLBeauty` alone is
-/// not enough.
-public enum QVBeauty {
+/// A caller that sits on a video pipeline maps its own flags into these fields.
+/// This module does not know that caller's types.
+public struct LiveFrameRequest: Equatable, Sendable {
+    public var cameraIsFront: Bool
+    public var isPreview: Bool
+    public var publishedMirrored: Bool
+    /// Host switch. An unauthorized engine also returns the original frame.
+    public var filterEnabled: Bool
 
-    /// Publish the QuickVO C ABI and start observing filter state.
-    /// Call once at process start, before joining a room. Safe to call again.
-    @discardableResult
-    public static func bindQuickVO() -> Bool {
-        qv_beauty_v1_set_bodies(qv_beauty_v1_process_body, qv_beauty_v1_detach_body)
-        qv_beauty_v1_touch()
-        return true
+    public init(cameraIsFront: Bool,
+                isPreview: Bool,
+                publishedMirrored: Bool,
+                filterEnabled: Bool) {
+        self.cameraIsFront = cameraIsFront
+        self.isPreview = isPreview
+        self.publishedMirrored = publishedMirrored
+        self.filterEnabled = filterEnabled
     }
 }
 
-@used
-@_cdecl("qv_beauty_v1_touch")
-func qv_beauty_v1_touch() {
-    QVCallBeautyEngine.shared.prepare()
+/// What the processor did to the main output.
+public struct LiveFrameResult: Equatable, Sendable {
+    /// A separate local buffer was produced for a readable sticker.
+    public var presentsStickerLocally: Bool
+    public var stickerActive: Bool
+
+    public init(presentsStickerLocally: Bool, stickerActive: Bool) {
+        self.presentsStickerLocally = presentsStickerLocally
+        self.stickerActive = stickerActive
+    }
 }
 
-@inline(never)
-@_cdecl("qv_beauty_v1_process_body")
-func qv_beauty_v1_process_body(
-    _ bufferPtr: UnsafeMutableRawPointer,
-    _ rotation: Int32,
-    _ flags: Int32,
-    _ onMain: QVBeautyV1Out,
-    _ onLocal: QVBeautyV1Out,
-    _ ctx: UnsafeMutableRawPointer?
-) {
-    let buffer = Unmanaged<CVPixelBuffer>.fromOpaque(bufferPtr).takeUnretainedValue()
-    QVCallBeautyEngine.shared.process(
-        buffer: buffer,
-        rotation: rotation,
-        flags: flags,
-        onMain: onMain,
-        onLocal: onLocal,
-        ctx: ctx
-    )
+/// Capture-path beauty shared by a live video host.
+///
+/// `session` identifies one capture. Pass the same pointer for every frame of
+/// that capture, then `detach(session:)` when it ends. Callbacks may run on a
+/// private queue. A failed or inactive frame is delivered as the original buffer.
+public enum LiveFrameProcessor {
+
+    public static func process(_ buffer: CVPixelBuffer,
+                               rotation: Int32,
+                               request: LiveFrameRequest,
+                               session: UnsafeMutableRawPointer,
+                               onMain: @escaping (CVPixelBuffer, Int32, LiveFrameResult) -> Void,
+                               onLocal: @escaping (CVPixelBuffer, Int32) -> Void) {
+        Engine.shared.process(buffer: buffer,
+                              rotation: rotation,
+                              request: request,
+                              session: session,
+                              onMain: onMain,
+                              onLocal: onLocal)
+    }
+
+    public static func detach(session: UnsafeMutableRawPointer) {
+        Engine.shared.detach(session)
+    }
 }
 
-@inline(never)
-@_cdecl("qv_beauty_v1_detach_body")
-func qv_beauty_v1_detach_body(_ ctx: UnsafeMutableRawPointer?) {
-    QVCallBeautyEngine.shared.detach(ctx)
-}
+private final class Engine {
 
-/// Capture-path beauty that QuickVO used to own. Lives here so QuickVO can ship
-/// without importing Lanvize / gpupixel, while `RTCRoomConfig.config.video.filter`
-/// still turns the same chain on when this plugin is linked.
-final class QVCallBeautyEngine {
-
-    static let shared = QVCallBeautyEngine()
+    static let shared = Engine()
 
     private let lock = NSLock()
     private var sessions: [UnsafeMutableRawPointer: Session] = [:]
@@ -90,34 +77,20 @@ final class QVCallBeautyEngine {
 
     private init() {}
 
-    func prepare() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !prepared else { return }
-        prepared = true
-        observeFilterChanges()
-        virtualBackChange()
-    }
-
     func process(buffer: CVPixelBuffer,
                  rotation: Int32,
-                 flags: Int32,
-                 onMain: @escaping QVBeautyV1Out,
-                 onLocal: QVBeautyV1Out,
-                 ctx: UnsafeMutableRawPointer?) {
+                 request: LiveFrameRequest,
+                 session token: UnsafeMutableRawPointer,
+                 onMain: @escaping (CVPixelBuffer, Int32, LiveFrameResult) -> Void,
+                 onLocal: @escaping (CVPixelBuffer, Int32) -> Void) {
         prepare()
-        guard let ctx else {
-            emitPassthrough(buffer, rotation: rotation, onMain: onMain, ctx: nil)
-            return
-        }
-        let session = session(for: ctx, onMain: onMain, onLocal: onLocal)
-        session.submit(buffer: buffer, rotation: rotation, flags: flags)
+        let session = session(for: token, onMain: onMain, onLocal: onLocal)
+        session.submit(buffer: buffer, rotation: rotation, request: request)
     }
 
-    func detach(_ ctx: UnsafeMutableRawPointer?) {
-        guard let ctx else { return }
+    func detach(_ token: UnsafeMutableRawPointer) {
         lock.lock()
-        sessions.removeValue(forKey: ctx)
+        sessions.removeValue(forKey: token)
         let empty = sessions.isEmpty
         lock.unlock()
         guard empty else { return }
@@ -126,20 +99,29 @@ final class QVCallBeautyEngine {
         GLBeautyPipeline.shared.setVirtualBackground(nil)
     }
 
-    private func session(for ctx: UnsafeMutableRawPointer,
-                         onMain: @escaping QVBeautyV1Out,
-                         onLocal: QVBeautyV1Out) -> Session {
+    private func session(for token: UnsafeMutableRawPointer,
+                         onMain: @escaping (CVPixelBuffer, Int32, LiveFrameResult) -> Void,
+                         onLocal: @escaping (CVPixelBuffer, Int32) -> Void) -> Session {
         lock.lock()
-        if let existing = sessions[ctx] {
+        if let existing = sessions[token] {
             existing.onMain = onMain
             existing.onLocal = onLocal
             lock.unlock()
             return existing
         }
-        let created = Session(engine: self, ctx: ctx, onMain: onMain, onLocal: onLocal)
-        sessions[ctx] = created
+        let created = Session(engine: self, onMain: onMain, onLocal: onLocal)
+        sessions[token] = created
         lock.unlock()
         return created
+    }
+
+    private func prepare() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !prepared else { return }
+        prepared = true
+        observeFilterChanges()
+        virtualBackChange()
     }
 
     private func observeFilterChanges() {
@@ -178,34 +160,24 @@ final class QVCallBeautyEngine {
         filterVBack = style != nil
         GLBeautyPipeline.shared.setVirtualBackground(style)
     }
-
-    private func emitPassthrough(_ buffer: CVPixelBuffer,
-                                rotation: Int32,
-                                onMain: QVBeautyV1Out,
-                                ctx: UnsafeMutableRawPointer?) {
-        onMain(Unmanaged.passUnretained(buffer).toOpaque(), rotation, 0, ctx)
-    }
 }
 
 private final class Session {
 
-    unowned let engine: QVCallBeautyEngine
-    let ctx: UnsafeMutableRawPointer
-    var onMain: QVBeautyV1Out
-    var onLocal: QVBeautyV1Out
+    unowned let engine: Engine
+    var onMain: (CVPixelBuffer, Int32, LiveFrameResult) -> Void
+    var onLocal: (CVPixelBuffer, Int32) -> Void
 
     private let frameIngress = FrameIngress(
-        processQueue: DispatchQueue(label: "com.lanvize.callbeauty.process", qos: .userInitiated)
+        processQueue: DispatchQueue(label: "com.lanvize.liveframe.process", qos: .userInitiated)
     )
-    private let deliveryQueue = DispatchQueue(label: "com.lanvize.callbeauty.deliver",
+    private let deliveryQueue = DispatchQueue(label: "com.lanvize.liveframe.deliver",
                                                 qos: .userInitiated)
 
-    init(engine: QVCallBeautyEngine,
-         ctx: UnsafeMutableRawPointer,
-         onMain: @escaping QVBeautyV1Out,
-         onLocal: @escaping QVBeautyV1Out) {
+    init(engine: Engine,
+         onMain: @escaping (CVPixelBuffer, Int32, LiveFrameResult) -> Void,
+         onLocal: @escaping (CVPixelBuffer, Int32) -> Void) {
         self.engine = engine
-        self.ctx = ctx
         self.onMain = onMain
         self.onLocal = onLocal
         frameIngress.stage = { [weak self] frame, finish in
@@ -213,8 +185,8 @@ private final class Session {
         }
     }
 
-    func submit(buffer: CVPixelBuffer, rotation: Int32, flags: Int32) {
-        let filterEnable = (flags & QVBeautyV1Flag.filterGate) != 0 && FilterEngine.auth
+    func submit(buffer: CVPixelBuffer, rotation: Int32, request: LiveFrameRequest) {
+        let filterEnable = request.filterEnabled && FilterEngine.auth
         guard filterEnable, engine.isEffectStageActive() else {
             emitMain(buffer, rotation: rotation, dual: false, sticker: false)
             return
@@ -223,23 +195,26 @@ private final class Session {
             pixelBuffer: buffer,
             metadata: VideoFrameMetadata(timestamp: .invalid,
                                          colorSpace: .read(from: buffer)),
-            context: Context(rotation: rotation, flags: flags)
+            context: Context(rotation: rotation, request: request)
         )
     }
 
     private struct Context {
         let rotation: Int32
-        let flags: Int32
+        let request: LiveFrameRequest
     }
 
     private func runHeavy(_ frame: FrameIngress.Frame, finish: @escaping () -> Void) {
         let buffer = frame.pixelBuffer
-        let ctx = frame.context as? Context
-        let rotation = ctx?.rotation ?? 0
-        let flags = ctx?.flags ?? 0
+        let stored = frame.context as? Context
+        let rotation = stored?.rotation ?? 0
+        let request = stored?.request ?? LiveFrameRequest(cameraIsFront: false,
+                                                           isPreview: false,
+                                                           publishedMirrored: false,
+                                                           filterEnabled: false)
         let beauty = FilterEngine.engine.filter.enable
         if beauty {
-            let dual = shouldDualPresent(flags: flags)
+            let dual = shouldDualPresent(request)
             FilterEngine.engine.filterHandle.setStickerDualPresent(dual)
             if dual {
                 FilterEngine.engine.filterHandle.handleLocalBuffer = { [weak self] tuple in
@@ -255,18 +230,18 @@ private final class Session {
         switch VideoPipeline.mode {
         case .texture:
             runTextureChain(buffer, metadata: frame.metadata, beauty: beauty,
-                            rotation: rotation, flags: flags, finish: finish)
+                            rotation: rotation, request: request, finish: finish)
         case .buffer:
-            runLegacyChain(buffer, beauty: beauty, rotation: rotation, flags: flags, finish: finish)
+            runLegacyChain(buffer, beauty: beauty, rotation: rotation, request: request, finish: finish)
         }
     }
 
-    private func shouldDualPresent(flags: Int32) -> Bool {
+    private func shouldDualPresent(_ request: LiveFrameRequest) -> Bool {
         guard stickerActive() else { return false }
         guard thermalAllowsDual() else { return false }
-        guard (flags & QVBeautyV1Flag.cameraFront) != 0 else { return false }
-        if (flags & QVBeautyV1Flag.preview) != 0 { return true }
-        return (flags & QVBeautyV1Flag.publishedMirror) == 0
+        guard request.cameraIsFront else { return false }
+        if request.isPreview { return true }
+        return !request.publishedMirrored
     }
 
     private func stickerActive() -> Bool {
@@ -291,19 +266,19 @@ private final class Session {
                                   metadata: VideoFrameMetadata,
                                   beauty: Bool,
                                   rotation: Int32,
-                                  flags: Int32,
+                                  request: LiveFrameRequest,
                                   finish: @escaping () -> Void) {
         let output = GLBeautyPipeline.shared.run(
             on: buffer,
             metadata: metadata,
             beauty: beauty,
             virtualBackground: engine.virtualBackgroundEnabled(),
-            deliveringAs: Session.webRTCRequirement,
+            deliveringAs: Session.outputRequirement,
             delivery: .deferred
         )
         finish()
 
-        let dual = beauty && shouldDualPresent(flags: flags)
+        let dual = beauty && shouldDualPresent(request)
         let sticker = stickerActive()
         deliveryQueue.async { [weak self] in
             let ready = output?.awaitReadyForCPUConsumer() ?? false
@@ -317,28 +292,25 @@ private final class Session {
     private func runLegacyChain(_ buffer: CVPixelBuffer,
                                 beauty: Bool,
                                 rotation: Int32,
-                                flags: Int32,
+                                request: LiveFrameRequest,
                                 finish: @escaping () -> Void) {
         let afterBeauty = beauty ? (LegacyBufferBeauty.shared.run(on: buffer) ?? buffer) : buffer
-        let dual = beauty && shouldDualPresent(flags: flags)
+        let dual = beauty && shouldDualPresent(request)
         emitMain(afterBeauty, rotation: rotation, dual: dual, sticker: stickerActive())
         finish()
     }
 
-    private static let webRTCRequirement = SinkRequirement(pixelFormat: .nv12FullRange,
+    private static let outputRequirement = SinkRequirement(pixelFormat: .nv12FullRange,
                                                            maximumHeldFrames: 2)
 
     private func emitMain(_ buffer: CVPixelBuffer,
                           rotation: Int32,
                           dual: Bool,
                           sticker: Bool) {
-        var out: Int32 = 0
-        if dual { out |= QVBeautyV1Flag.outDual }
-        if sticker { out |= QVBeautyV1Flag.outSticker }
-        onMain(Unmanaged.passUnretained(buffer).toOpaque(), rotation, out, ctx)
+        onMain(buffer, rotation, LiveFrameResult(presentsStickerLocally: dual, stickerActive: sticker))
     }
 
     private func emitLocal(_ buffer: CVPixelBuffer, rotation: Int32) {
-        onLocal(Unmanaged.passUnretained(buffer).toOpaque(), rotation, QVBeautyV1Flag.outDual, ctx)
+        onLocal(buffer, rotation)
     }
 }

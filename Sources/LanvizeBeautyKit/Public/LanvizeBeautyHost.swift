@@ -25,7 +25,7 @@ public enum LanvizeBeautyHost {
         case illegalPackage
     }
 
-    /// Authenticates the engine and links the QuickVO capture hook.
+    /// Authenticates the engine.
     @discardableResult
     public static func startCertificate(licenseKey: String, appID: String) async -> Bool {
         await LanvizeBeauty.bootstrap(licenseKey: licenseKey, appID: appID)
