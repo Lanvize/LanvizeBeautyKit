@@ -25,11 +25,11 @@ typealias QVBeautyV1Out = @convention(c) (
 /// Join point for a host that also links QuickVO.
 ///
 /// QuickVO never `import`s this module. It finds `qv_beauty_v1_process` with
-/// `dlsym`. That symbol is a default-visibility C export in `QVBeautyEntry.c`.
-/// The implementation is passed as a function pointer, so Release whole-module
-/// optimization may keep the Swift body private. `bindQuickVO()` — or
-/// `LanvizeBeauty.bootstrap`, which calls it — publishes the pointer and pulls
-/// the C object into the link. `import LanvizeGLBeauty` alone is not enough.
+/// `dlsym` in the loaded `LanvizeGLBeautyC` dynamic library. The implementation
+/// is passed as a function pointer, so Release whole-module optimization may
+/// keep the Swift body private. `bindQuickVO()` — or `LanvizeBeauty.bootstrap`,
+/// which calls it — publishes that pointer. `import LanvizeGLBeauty` alone is
+/// not enough.
 public enum QVBeauty {
 
     /// Publish the QuickVO C ABI and start observing filter state.

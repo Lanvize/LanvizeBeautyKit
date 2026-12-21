@@ -28,6 +28,14 @@ let package = Package(
             name: "LanvizeGLBeauty",
             targets: ["LanvizeGLBeauty"]
         ),
+        // QuickVO 用 dlsym 找的 C 入口。必须是动态库：静态链进主程序后，
+        // App Store / development 导出会把主二进制里没人绑定的导出符号从活导出表拿掉。
+        // 动态库的导出表不受那一步影响。宿主仍只依赖 LanvizeBeautyKit 或 LanvizeGLBeauty。
+        .library(
+            name: "LanvizeGLBeautyC",
+            type: .dynamic,
+            targets: ["LanvizeGLBeautyC"]
+        ),
         // 离线验收设施：固定素材回放 + 逐帧 PSNR/SSIM/热力图。
         // 做成 product 而非仅测试内的 helper，是因为它要能在真机宿主里驱动 GL 后端做
         // A/B——第 7 组「改造前后逐像素一致」的验证跑不进单测。
@@ -67,9 +75,9 @@ let package = Package(
         .target(
             name: "LanvizeVideoCore"
         ),
-        // C ABI that QuickVO resolves with dlsym. Kept out of the Swift target
-        // because a target cannot mix Swift and C. Not a product: hosts get it
-        // by linking LanvizeGLBeauty or LanvizeBeautyKit.
+        // C ABI that QuickVO resolves with dlsym. A separate target because a
+        // Swift target cannot mix C. Built as the dynamic product above so the
+        // symbols survive App Store export stripping of the main executable.
         .target(
             name: "LanvizeGLBeautyC"
         ),
