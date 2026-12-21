@@ -47,9 +47,9 @@ let package = Package(
     ],
     dependencies: [
         // 全依赖图中 gpupixel 的唯一声明点（命门）：宿主 App 不得再单独声明另一条路径。
-        // 钉死 1.2.9。`from:` 会继续升到之后的 1.2.x。1.2.6 的二进制接口相对 1.2.5 已不兼容，
-        // 所以不能用 `from:`。1.2.9 在 1.2.8 上只追加带默认值的 API，现有调用点保持源码兼容。
-        .package(url: "https://github.com/quickvo/gpupixel-iOS.git", exact: "1.2.9"),
+        // 钉死 1.2.10。`from:` 会继续升到之后的 1.2.x。1.2.6 的二进制接口相对 1.2.5 已不兼容，
+        // 所以不能用 `from:`。1.2.10 相对 1.2.9 公开 Swift 接口未变，现有调用点保持源码兼容。
+        .package(url: "https://github.com/quickvo/gpupixel-iOS.git", from: "1.2.10"),
         // 仅用到 KFImage 基础 API（7/8 通用）。放宽为 7.0.0..<9.0.0 以同时兼容
         // demo 宿主（Kingfisher 7.x）与 SDK 宿主（8.x），避免版本冲突导致 SPM 解析失败。
         .package(url: "https://github.com/onevcat/Kingfisher.git", "7.0.0"..<"9.0.0"),
